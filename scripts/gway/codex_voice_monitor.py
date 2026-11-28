@@ -139,7 +139,11 @@ class Monitor:
                     print(f"could not stop voice helper {pid}: {exc}", file=sys.stderr, flush=True)
         if self.active:
             started = min(self.active.values())
-            self.publish("on", started, started + 81)
+            # If termination fails, keep the full bar visible while the
+            # tracked helper is alive. The rolling expiry still clears stale
+            # state promptly if this monitor dies during an overdue session.
+            display_started = max(started, now - 80)
+            self.publish("on", display_started, display_started + 81)
         elif self.off_started is not None and now < self.off_started + 5:
             self.publish("off", self.off_started, self.off_started + 5)
         else:

@@ -84,3 +84,16 @@ def test_sound_failures_are_reported_without_sensitive_output(monkeypatch, capsy
     monkeypatch.setattr(monitor.subprocess, "run", lambda *a, **k: type("Result", (), {"returncode": 7})())
     monitor.play_cue("notice")
     assert "voice cue notice failed with exit 7" in capsys.readouterr().err
+
+
+def test_failed_stop_keeps_full_voice_bar_with_short_stale_expiry(tmp_path, monkeypatch):
+    monkeypatch.setattr(monitor, "cue", lambda _: None)
+    monkeypatch.setattr(monitor, "process_identity", lambda _: (1, 7, "codex-voice-host"))
+    def deny(_pid):
+        raise PermissionError("test")
+    monkeypatch.setattr(monitor.os, "pidfd_open", deny)
+    instance = monitor.Monitor(tmp_path)
+    instance.active[(12, 7)] = 100
+    instance.tick(250, None)
+    state = json.loads((tmp_path / "lcd-codex-voice.json").read_text())
+    assert state == {"mode": "on", "started_monotonic": 170, "expires_monotonic": 251}
