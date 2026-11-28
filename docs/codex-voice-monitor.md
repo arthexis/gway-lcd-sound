@@ -32,9 +32,10 @@ These hooks require Codex trust and a long enough background-hook timeout.
 For `request_user_input_async`, `start-async` can repeat the cue and
 `answer-async` can observe a subsequent `UserPromptSubmit` containing Codex's
 structured question-reply envelope. It tracks each question in a batch by
-session, item ID and index and stops when all have replies. Because Codex does
-not expose all client-side dismissal or skip actions to hooks, this reminder
-also stops after 120 seconds. Ordinary unstructured chat messages are not
+session, item ID and index and stops when all have replies. At the user's
+request it continues without an automatic time limit: Codex does not expose
+all client-side dismissal or skip actions to hooks, so skipping or dismissing a
+question can leave it sounding. Ordinary unstructured chat messages are not
 treated as answers; that avoids stopping the wrong question. Some clients may
 not send the structured envelope or may not run the prompt hook. Marker files
 contain only hashed identifiers and question indexes, never question or answer

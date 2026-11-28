@@ -62,7 +62,7 @@ def play_cue() -> None:
 
 
 def run_async(action: str, state_dir: Path, data: dict, *, interval: float = 2.0,
-              max_duration: float = 120.0) -> None:
+              max_duration: float | None = None) -> None:
     session = data.get("session_id")
     if not isinstance(session, str) or not session:
         raise ValueError("hook input missing session_id")
@@ -80,10 +80,9 @@ def run_async(action: str, state_dir: Path, data: dict, *, interval: float = 2.0
         raise ValueError("invalid async question hook input")
     directory = async_directory(state_dir, session, call)
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    cancelled = state_dir / key(session) / key(turn) / "cancelled"
-    deadline = time.monotonic() + max_duration
+    deadline = None if max_duration is None else time.monotonic() + max_duration
     def pending() -> bool:
-        return (time.monotonic() < deadline and not cancelled.exists()
+        return ((deadline is None or time.monotonic() < deadline)
                 and any(not (directory / f"{i}.done").exists() for i in range(len(questions))))
     while pending():
         play_cue()
