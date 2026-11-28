@@ -29,6 +29,7 @@ from lcd_engine.scheduler import Scheduler
 from lcd_engine.reports import current_payload as reports_payload
 from lcd_engine.notifications import current_payload as notice_payload
 from lcd_engine.undervoltage import Incident, read_active, display_time
+from lcd_engine.voice import read_voice
 from lcd_engine.lockfiles import (
     CHANNEL_FILES, KNOWN_CHANNELS, EVENT_PREFIX, EVENT_GLOB, RUNNER_LOCK,
     CHANNEL_ORDER_FILE, ROTATION_SCRIPT_FILE, TIMINGS_FILE,
@@ -401,6 +402,7 @@ class Runner:
         *,
         source: str = "normal",
         origin: str = "",
+        voice_dots: int | None = None,
     ) -> None:
         row1 = line1[:COLUMNS].ljust(COLUMNS)
         row2 = line2[:COLUMNS].ljust(COLUMNS)
@@ -427,7 +429,10 @@ class Runner:
         if self.lcd is None:
             return
         try:
-            self.lcd.write_frame(row1, row2)
+            if voice_dots is None:
+                self.lcd.write_frame(row1, row2)
+            else:
+                self.lcd.write_voice_frame(row1, voice_dots)
             frame = {
                 "ts": datetime.now(timezone.utc).isoformat(),
                 "label": label,
@@ -436,6 +441,8 @@ class Runner:
                 "source": source,
                 "origin": origin,
             }
+            if voice_dots is not None:
+                frame["voice_dots"] = voice_dots
             temp = CURRENT_FRAME_FILE.with_suffix(f".{os.getpid()}.tmp")
             try:
                 temp.write_text(json.dumps(frame, sort_keys=True) + "\n", encoding="utf-8")
@@ -479,14 +486,23 @@ class Runner:
 
     def run_once(self) -> int:
         now = now_utc()
-        self.load_channels(now)
-        self.configure_order()
-        runner = active_runner_payload(self.lock_dirs, now=now)
-        event = self.active_event(now) if runner is None else None
         warning = self.undervoltage_payload()
         monotonic = time.monotonic()
         notice = notice_payload(self.lock_dirs, now=now, monotonic=monotonic)
         urgent = notice if notice and notice.label in ("notice-critical", "notice-error") else None
+        voice = read_voice(self.lock_dirs, monotonic)
+        if voice and not warning and not urgent:
+            line1 = "CODEX VOICE ON" if voice.mode == "on" else "CODEX VOICE OFF"
+            if self.args.dry_run:
+                print(f"voice: {line1!r} / {voice.dots} dots")
+            else:
+                self.write_frame(line1, "", "voice", source="voice", origin=str(voice.source),
+                                 voice_dots=voice.dots if voice.mode == "on" else None)
+            return 0
+        self.load_channels(now)
+        self.configure_order()
+        runner = active_runner_payload(self.lock_dirs, now=now)
+        event = self.active_event(now) if runner is None else None
         minor = notice if notice and not urgent else None
         reports = reports_payload(self.lock_dirs, now=now, monotonic=monotonic) if not runner and not event else None
         payload = warning or urgent or runner or (self.event_payload(event) if event else minor or reports or self.current_payload(now))
@@ -547,6 +563,13 @@ class Runner:
                     normal=normal_payload,
                 )
                 warning = self.undervoltage_payload()
+                voice = read_voice(self.lock_dirs, monotonic)
+                if voice and not warning and not urgent:
+                    line1 = "CODEX VOICE ON" if voice.mode == "on" else "CODEX VOICE OFF"
+                    self.write_frame(line1, "", "voice", source="voice", origin=str(voice.source),
+                                     voice_dots=voice.dots if voice.mode == "on" else None)
+                    time.sleep(self.args.poll_seconds)
+                    continue
                 shown = warning or choice.payload
                 line1, line2 = self.frame_for_payload(shown, 0 if warning else choice.scroll_step)
                 self.write_frame(
