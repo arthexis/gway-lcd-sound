@@ -12,9 +12,11 @@ underlying event retains full repository, issue, node and invocation identity.
 - `DEP>ABB1` = **deployment destination** is ocpp-abb-1, not the
   dispatching Watchtower or gway-001.
 - `WT` = gelectriic.com Watchtower. `004` = gway-004.
-- Every notice displays a pair of identity / evidence pages. A long subject
-  adds paginated `REPO n/N` or `SERVICE n/N` pages, showing the **complete**
-  identity rather than relying on non-unique 16-character truncation.
+- Every notice displays a pair of identity / evidence pages. Deploy notices
+  show only the repository name; `REPO n/N` continuation pages appear only
+  when that name exceeds 16 characters. AgentOps retains full owner/repository
+  continuation pages and fleet retains long service-name pages. Full deployment
+  repository identity remains in the structured event and stored episode.
 - Hardware undervoltage > critical notices > operational error notices >
   action runner / transient overlays > important notices > Reports charging
   carousel > normal display. Nonurgent notices never block high-priority
