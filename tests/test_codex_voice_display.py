@@ -66,3 +66,21 @@ def test_voice_overrides_existing_runner_and_event(tmp_path, lcd_module, monkeyp
     lcd_module.Runner(args).run_once()
     output = capsys.readouterr().out
     assert "CODEX VOICE ON" in output and "5 dots" in output
+
+
+@pytest.mark.parametrize("priority", ["undervoltage", "notice-critical", "notice-error"])
+def test_urgent_frames_preempt_voice(tmp_path, lcd_module, monkeypatch, capsys, priority):
+    (tmp_path / "lcd-codex-voice.json").write_text(json.dumps({
+        "mode": "on", "started_monotonic": 100, "expires_monotonic": 180}))
+    monkeypatch.setattr(lcd_module.time, "monotonic", lambda: 105)
+    args = argparse.Namespace(lock_dir=[str(tmp_path)], dry_run=True, no_hardware=True,
+                              stop_embedded=False, rotation_seconds=10.0,
+                              event_seconds=10.0, poll_seconds=0.1)
+    runner = lcd_module.Runner(args)
+    frame = lcd_module.Payload("URGENT", "TEST", label=priority)
+    monkeypatch.setattr(runner, "undervoltage_payload",
+                        lambda: frame if priority == "undervoltage" else None)
+    monkeypatch.setattr(lcd_module, "notice_payload",
+                        lambda *a, **kw: frame if priority != "undervoltage" else None)
+    runner.run_once()
+    assert "URGENT" in capsys.readouterr().out

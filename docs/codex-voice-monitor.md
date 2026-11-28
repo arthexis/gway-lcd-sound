@@ -4,7 +4,8 @@
 for a local Codex voice helper with a Codex parent. It does not read audio,
 transcripts, or conversation contents. Once it observes a capture stream, it
 tracks the helper until exit and sends SIGTERM after 80 seconds. The LCD runner
-shows a dedicated priority frame, with one of 80 dot columns per second, then
+shows a dedicated priority frame (below undervoltage and urgent operational
+notices), with one of 80 dot columns per second, then
 an OFF frame for five seconds. Start and stop cues use the Codex sound motif.
 
 This integration covers Codex voice using PulseAudio or PipeWire's PulseAudio

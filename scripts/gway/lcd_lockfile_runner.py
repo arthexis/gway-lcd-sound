@@ -486,8 +486,12 @@ class Runner:
 
     def run_once(self) -> int:
         now = now_utc()
-        voice = read_voice(self.lock_dirs, time.monotonic())
-        if voice:
+        warning = self.undervoltage_payload()
+        monotonic = time.monotonic()
+        notice = notice_payload(self.lock_dirs, now=now, monotonic=monotonic)
+        urgent = notice if notice and notice.label in ("notice-critical", "notice-error") else None
+        voice = read_voice(self.lock_dirs, monotonic)
+        if voice and not warning and not urgent:
             line1 = "CODEX VOICE ON" if voice.mode == "on" else "CODEX VOICE OFF"
             if self.args.dry_run:
                 print(f"voice: {line1!r} / {voice.dots} dots")
@@ -499,10 +503,6 @@ class Runner:
         self.configure_order()
         runner = active_runner_payload(self.lock_dirs, now=now)
         event = self.active_event(now) if runner is None else None
-        warning = self.undervoltage_payload()
-        monotonic = time.monotonic()
-        notice = notice_payload(self.lock_dirs, now=now, monotonic=monotonic)
-        urgent = notice if notice and notice.label in ("notice-critical", "notice-error") else None
         minor = notice if notice and not urgent else None
         reports = reports_payload(self.lock_dirs, now=now, monotonic=monotonic) if not runner and not event else None
         payload = warning or urgent or runner or (self.event_payload(event) if event else minor or reports or self.current_payload(now))
@@ -564,7 +564,7 @@ class Runner:
                 )
                 warning = self.undervoltage_payload()
                 voice = read_voice(self.lock_dirs, monotonic)
-                if voice:
+                if voice and not warning and not urgent:
                     line1 = "CODEX VOICE ON" if voice.mode == "on" else "CODEX VOICE OFF"
                     self.write_frame(line1, "", "voice", source="voice", origin=str(voice.source),
                                      voice_dots=voice.dots if voice.mode == "on" else None)
