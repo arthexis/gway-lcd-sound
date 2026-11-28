@@ -120,7 +120,7 @@ def _ascii(value):
 
 
 def render(doc):
-    """Grouped pages: identity -> evidence -> full unambiguous repository."""
+    """Grouped pages: identity, evidence, and any subject continuation."""
     valid_notice(doc)
     system, subject, state = doc["system"], doc["subject"], doc["state"]
     prefix = {"agentops": "AGT@", "fleet": "FLT>", "deploy": "DEP>"}[system]
@@ -141,7 +141,7 @@ def render(doc):
         for i in range(16, len(reason), 16):
             pages.append(("REASON CONT", reason[i:i + 16]))
     if system != "fleet":
-        repository = _ascii(subject["repository"])
+        repository = _ascii(name if system == "deploy" else subject["repository"])
         if len(repository) > 16:
             chunks = [repository[i:i + 16] for i in range(0, len(repository), 16)]
             for i, piece in enumerate(chunks):

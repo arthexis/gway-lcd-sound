@@ -60,6 +60,33 @@ def test_identity_pages_and_full_repository_coverage():
     assert node_code("gelectriic.com") == "WT"
 
 
+@pytest.mark.parametrize("state,severity", [
+    ("deploy-started", "info"), ("deploy-activated", "info"),
+    ("deploy-skipped", "important"), ("deploy-verified", "important"),
+    ("deploy-failed", "error"), ("rollback-started", "important"),
+    ("rollback-verified", "important"), ("rollback-failed", "critical"),
+])
+def test_deploy_short_repository_never_adds_owner_pages(state, severity):
+    notice = deployment(state=state, severity=severity, target_node="gway-001")
+    assert len(render(notice)) == 2
+    assert render(notice)[0][1] == "ocpp-reports"
+    assert notice["subject"]["repository"] == "arthexis/ocpp-reports"
+
+
+def test_deploy_long_short_name_retains_all_name_characters(tmp_path):
+    name = "long-repository-name-for-deploy"
+    a = deployment(subject={"type": "repository", "repository": "arthexis/" + name})
+    b = deployment(subject={"type": "repository", "repository": "elsewhere/" + name})
+    pages = render(a)
+    assert render(b) == pages
+    assert "".join(line for label, line in pages if label.startswith("REPO ")) == name
+    assert all(len(line) <= 16 for page in pages for line in page)
+    assert store_notice(tmp_path, a, now=NOW) != store_notice(tmp_path, b, now=NOW)
+    assert {item[2]["subject"]["repository"] for item in read_notices([tmp_path], now=NOW)} == {
+        "arthexis/" + name, "elsewhere/" + name,
+    }
+
+
 def test_different_repository_owner_retains_visible_disambiguation():
     a = agent()
     b = agent(subject={"type": "github_issue", "repository": "elsewhere/gway-agent-ops",
