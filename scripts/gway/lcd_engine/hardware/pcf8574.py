@@ -7,6 +7,7 @@ from pathlib import Path
 from collections.abc import Iterable
 from .bus import I2CBus
 from ..lockfiles import TIMINGS_FILE
+from ..voice import dot_cells, install_dot_glyphs
 COLUMNS, ROWS = 16, 2
 
 @dataclass
@@ -68,6 +69,7 @@ class PCF8574LCD:
         self.address = address
         self.backlight = 1
         self.timings = timings
+        self.voice_glyphs_ready = False
 
     def _write_word(self, data: int) -> None:
         data = data | 0x08 if self.backlight else data & 0xF7
@@ -118,6 +120,12 @@ class PCF8574LCD:
         self._write_row(0, line1)
         self._write_row(1, line2)
         self.command(0x02)
+
+    def write_voice_frame(self, line1: str, dots: int) -> None:
+        if not self.voice_glyphs_ready:
+            install_dot_glyphs(self)
+            self.voice_glyphs_ready = True
+        self.write_frame(line1, dot_cells(dots))
 
     def _write_row(self, row: int, text: str) -> None:
         padded = text[:COLUMNS].ljust(COLUMNS)

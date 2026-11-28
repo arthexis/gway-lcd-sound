@@ -1,0 +1,12 @@
+[Unit]
+Description=Codex local voice LCD and sound monitor
+After=pipewire-pulse.service lcd-lockfile.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/.local/share/gway-lcd-sound/current/scripts/gway/codex_voice_monitor.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
