@@ -10,6 +10,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 DEFAULT_DIR = Path.home() / ".local/state/lcd-lockfiles"
@@ -68,13 +69,22 @@ def capture_processes() -> set[tuple[int, int]] | None:
         return None
 
 
-def cue(sound: str) -> None:
+def play_cue(sound: str) -> None:
     try:
-        subprocess.Popen([str(SOUND), "sound", "play", sound, "--motif", "codex"],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
-    except OSError as exc:
+        result = subprocess.run([str(SOUND), "sound", "play", sound, "--motif", "codex"],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=10, check=False)
+        if result.returncode:
+            print(f"voice cue {sound} failed with exit {result.returncode}", file=sys.stderr, flush=True)
+        else:
+            print(f"voice cue {sound} completed", flush=True)
+    except (OSError, subprocess.SubprocessError) as exc:
         print(f"voice cue unavailable: {exc}", file=sys.stderr, flush=True)
+
+
+def cue(sound: str) -> None:
+    # A sound must never block capture detection or the voice timeout.
+    threading.Thread(target=play_cue, args=(sound,), daemon=True).start()
 
 
 class Monitor:

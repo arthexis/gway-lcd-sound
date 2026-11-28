@@ -52,3 +52,9 @@ def test_capture_requires_real_codex_voice_parent(monkeypatch):
     assert monitor.codex_voice_process(12) == (12, 42)
     identities[10] = (1, 3, "other")
     assert monitor.codex_voice_process(12) is None
+
+
+def test_sound_failures_are_reported_without_sensitive_output(monkeypatch, capsys):
+    monkeypatch.setattr(monitor.subprocess, "run", lambda *a, **k: type("Result", (), {"returncode": 7})())
+    monitor.play_cue("notice")
+    assert "voice cue notice failed with exit 7" in capsys.readouterr().err
