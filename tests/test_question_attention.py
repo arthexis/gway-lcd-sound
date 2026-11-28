@@ -2,6 +2,7 @@ import importlib.util
 from pathlib import Path
 import threading
 import time
+import json
 
 SOURCE = Path(__file__).parents[1] / "scripts/gway/question_attention.py"
 SPEC = importlib.util.spec_from_file_location("question_attention", SOURCE)
@@ -35,3 +36,47 @@ def test_stop_or_interrupt_before_start_is_not_lost(tmp_path, monkeypatch):
     other = {**event, "tool_use_id": "d"}
     alert.run("cancel", tmp_path, other)
     alert.run("start", tmp_path, other)
+
+
+def test_async_waits_for_each_question_across_turns(tmp_path, monkeypatch):
+    cues = []
+    monkeypatch.setattr(alert, "play_cue", lambda: cues.append(1))
+    event = {"session_id": "s", "turn_id": "original", "tool_use_id": "call",
+             "tool_input": {"questions": [{}, {}]}}
+    worker = threading.Thread(target=alert.run_async, args=("start-async", tmp_path, event),
+                              kwargs={"interval": .02, "max_duration": 2}, daemon=True)
+    worker.start()
+    def answer(index):
+        envelope = {"questionItemId": json.dumps(["request_user_input_async", "call", index]),
+                    "question": "Private question", "answer": "Private answer"}
+        return {"session_id": "s", "turn_id": "later", "prompt":
+                "<send_user_message_question_reply>" + json.dumps(envelope) +
+                "</send_user_message_question_reply>"}
+    alert.run_async("answer-async", tmp_path, answer(0))
+    time.sleep(.05)
+    assert worker.is_alive()
+    alert.run_async("answer-async", tmp_path, answer(1))
+    worker.join(timeout=1)
+    assert not worker.is_alive() and cues
+    assert all("Private" not in p.read_text() for p in tmp_path.rglob("*.done"))
+
+
+def test_async_timeout_and_unrelated_input(tmp_path, monkeypatch):
+    cues = []
+    monkeypatch.setattr(alert, "play_cue", lambda: cues.append(1))
+    event = {"session_id": "s", "turn_id": "t", "tool_use_id": "call",
+             "tool_input": {"questions": [{}]}}
+    alert.run_async("answer-async", tmp_path, {"session_id": "s", "prompt": "hello"})
+    alert.run_async("start-async", tmp_path, event, interval=.02, max_duration=.07)
+    assert len(cues) >= 2
+
+
+def test_async_answer_before_start_is_not_lost(tmp_path, monkeypatch):
+    monkeypatch.setattr(alert, "play_cue", lambda: (_ for _ in ()).throw(AssertionError()))
+    reply = {"questionItemId": json.dumps(["request_user_input_async", "call", 0]),
+             "answer": "yes"}
+    alert.run_async("answer-async", tmp_path, {"session_id": "s", "prompt":
+                    "<send_user_message_question_reply>" + json.dumps(reply) +
+                    "</send_user_message_question_reply>"})
+    alert.run_async("start-async", tmp_path, {"session_id": "s", "turn_id": "t",
+                    "tool_use_id": "call", "tool_input": {"questions": [{}]}})

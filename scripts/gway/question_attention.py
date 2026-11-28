@@ -18,6 +18,80 @@ def key(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+def async_directory(state_dir: Path, session: str, call: str) -> Path:
+    return state_dir / key(session) / "async" / key(call)
+
+
+def async_reply_ids(prompt: object) -> list[tuple[str, int]]:
+    """Read only reply identifiers from Codex's question-reply envelope."""
+    if not isinstance(prompt, str):
+        return []
+    text = prompt.strip()
+    if text.startswith("# Context from my IDE setup:\n"):
+        text = text.rsplit("\n## My request for Codex:\n", 1)[-1].strip()
+    start, end = "<send_user_message_question_reply>", "</send_user_message_question_reply>"
+    if not text.startswith(start) or not text.endswith(end):
+        return []
+    try:
+        replies = json.loads(text[len(start):-len(end)])
+        replies = replies if isinstance(replies, list) else [replies]
+        found = []
+        for reply in replies:
+            if not isinstance(reply, dict) or not isinstance(reply.get("answer"), str):
+                return []
+            question_id = json.loads(reply["questionItemId"])
+            if (not isinstance(question_id, list) or len(question_id) != 3
+                    or question_id[0] != "request_user_input_async"
+                    or not isinstance(question_id[1], str) or not question_id[1]
+                    or type(question_id[2]) is not int or question_id[2] < 0):
+                return []
+            found.append((question_id[1], question_id[2]))
+        return found
+    except (KeyError, TypeError, ValueError):
+        return []
+
+
+def play_cue() -> None:
+    try:
+        subprocess.run(["/usr/local/bin/sound", "--event", "PermissionRequest",
+                        "--source", "codex"], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def run_async(action: str, state_dir: Path, data: dict, *, interval: float = 2.0,
+              max_duration: float = 120.0) -> None:
+    session = data.get("session_id")
+    if not isinstance(session, str) or not session:
+        raise ValueError("hook input missing session_id")
+    if action == "answer-async":
+        for call, index in async_reply_ids(data.get("prompt")):
+            directory = async_directory(state_dir, session, call)
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            (directory / f"{index}.done").touch(mode=0o600, exist_ok=True)
+        return
+    call, turn = data.get("tool_use_id"), data.get("turn_id")
+    tool_input = data.get("tool_input")
+    questions = tool_input.get("questions", []) if isinstance(tool_input, dict) else []
+    if (not isinstance(call, str) or not call or not isinstance(turn, str) or not turn
+            or not isinstance(questions, list) or not 1 <= len(questions) <= 100):
+        raise ValueError("invalid async question hook input")
+    directory = async_directory(state_dir, session, call)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    cancelled = state_dir / key(session) / key(turn) / "cancelled"
+    deadline = time.monotonic() + max_duration
+    def pending() -> bool:
+        return (time.monotonic() < deadline and not cancelled.exists()
+                and any(not (directory / f"{i}.done").exists() for i in range(len(questions))))
+    while pending():
+        play_cue()
+        next_cue = time.monotonic() + interval
+        while pending() and time.monotonic() < next_cue:
+            time.sleep(min(0.2, max(0.0, next_cue - time.monotonic())))
+
+
 def paths(state_dir: Path, data: dict) -> tuple[Path, Path]:
     session, turn, call = data.get("session_id"), data.get("turn_id"), data.get("tool_use_id")
     if not all(isinstance(x, str) and x for x in (session, turn, call)):
@@ -43,13 +117,7 @@ def run(action: str, state_dir: Path, data: dict, *, interval: float = 2.0) -> N
         return
     cancelled = directory / "cancelled"
     while not done.exists() and not cancelled.exists():
-        try:
-            subprocess.run(["/usr/local/bin/sound", "--event", "PermissionRequest",
-                            "--source", "codex"], stdin=subprocess.DEVNULL,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=10, check=False)
-        except (OSError, subprocess.SubprocessError):
-            pass
+        play_cue()
         deadline = time.monotonic() + interval
         while time.monotonic() < deadline and not done.exists() and not cancelled.exists():
             time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
@@ -57,12 +125,15 @@ def run(action: str, state_dir: Path, data: dict, *, interval: float = 2.0) -> N
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("start", "stop", "cancel"))
+    parser.add_argument("action", choices=("start", "stop", "cancel", "start-async", "answer-async"))
     parser.add_argument("--state-dir", type=Path, default=DEFAULT_DIR)
     args = parser.parse_args()
     try:
         data = json.load(sys.stdin)
-        run(args.action, args.state_dir, data)
+        if args.action.endswith("-async"):
+            run_async(args.action, args.state_dir, data)
+        else:
+            run(args.action, args.state_dir, data)
     except (ValueError, OSError, TypeError) as exc:
         print(f"question attention: {exc}", file=sys.stderr)
         return 1

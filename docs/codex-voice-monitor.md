@@ -29,7 +29,13 @@ monitoring. Normal LCD rotation resumes after the bounded voice state expires.
 the matching `stop` hook receives the same session, turn, and tool-use IDs.
 An `Interrupt` hook invokes `cancel` to stop alerts for the interrupted turn.
 These hooks require Codex trust and a long enough background-hook timeout.
-This does not support `request_user_input_async`, which returns before the user
-responds; that path should keep its existing short notification until a
-separate reliable answer and dismissal signal is available. Marker files carry
-only hashes of identifiers and may be removed after the corresponding turn.
+For `request_user_input_async`, `start-async` can repeat the cue and
+`answer-async` can observe a subsequent `UserPromptSubmit` containing Codex's
+structured question-reply envelope. It tracks each question in a batch by
+session, item ID and index and stops when all have replies. Because Codex does
+not expose all client-side dismissal or skip actions to hooks, this reminder
+also stops after 120 seconds. Ordinary unstructured chat messages are not
+treated as answers; that avoids stopping the wrong question. Some clients may
+not send the structured envelope or may not run the prompt hook. Marker files
+contain only hashed identifiers and question indexes, never question or answer
+text, and may be removed after the corresponding turn.
