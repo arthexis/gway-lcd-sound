@@ -46,6 +46,32 @@ def test_pid_reuse_is_never_signalled(tmp_path, monkeypatch):
     assert not instance.active
 
 
+def test_concurrent_calls_have_independent_deadlines_and_shared_off_frame(tmp_path, monkeypatch):
+    cues, killed = [], []
+    live = {11: (1, 111, "codex-voice-host"), 22: (1, 222, "codex-voice-host.original")}
+    monkeypatch.setattr(monitor, "cue", cues.append)
+    monkeypatch.setattr(monitor, "process_identity", live.get)
+    monkeypatch.setattr(monitor.os, "pidfd_open", lambda pid: pid)
+    monkeypatch.setattr(monitor.os, "close", lambda fd: None)
+    monkeypatch.setattr(monitor.signal, "pidfd_send_signal", lambda fd, sig: killed.append(fd))
+    instance = monitor.Monitor(tmp_path)
+    instance.first_observation = False
+    instance.tick(100, {(11, 111)})
+    instance.tick(120, {(11, 111), (22, 222)})
+    instance.tick(180, {(11, 111), (22, 222)})
+    assert killed == [11]
+    del live[11]
+    instance.tick(181, {(22, 222)})
+    frame = json.loads((tmp_path / "lcd-codex-voice.json").read_text())
+    assert frame["mode"] == "on" and frame["started_monotonic"] == 120
+    instance.tick(200, {(22, 222)})
+    assert killed == [11, 22]
+    del live[22]
+    instance.tick(201, set())
+    assert json.loads((tmp_path / "lcd-codex-voice.json").read_text())["mode"] == "off"
+    assert cues == ["notice", "notice", "ok", "ok"]
+
+
 def test_capture_requires_real_codex_voice_parent(monkeypatch):
     identities = {12: (10, 42, "codex-voice-host.original"), 10: (1, 3, "codex")}
     monkeypatch.setattr(monitor, "process_identity", identities.get)
