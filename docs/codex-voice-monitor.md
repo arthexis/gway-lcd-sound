@@ -35,8 +35,8 @@ structured question-reply envelope. It tracks each question in a batch by
 session, item ID and index and stops when all have replies. At the user's
 request it continues without an automatic time limit: Codex does not expose
 all client-side dismissal or skip actions to hooks, so skipping or dismissing a
-question can leave it sounding. Ordinary unstructured chat messages are not
-treated as answers; that avoids stopping the wrong question. Some clients may
-not send the structured envelope or may not run the prompt hook. Marker files
+question can leave it sounding. An ordinary submitted message stops outstanding
+reminders for that session, matching the TUI's handling of pending questions.
+Some clients may not send the structured envelope or run the prompt hook. Marker files
 contain only hashed identifiers and question indexes, never question or answer
 text, and may be removed after the corresponding turn.

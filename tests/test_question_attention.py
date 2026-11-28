@@ -61,7 +61,7 @@ def test_async_waits_for_each_question_across_turns(tmp_path, monkeypatch):
     assert all("Private" not in p.read_text() for p in tmp_path.rglob("*.done"))
 
 
-def test_async_timeout_and_unrelated_input(tmp_path, monkeypatch):
+def test_async_timeout(tmp_path, monkeypatch):
     cues = []
     monkeypatch.setattr(alert, "play_cue", lambda: cues.append(1))
     event = {"session_id": "s", "turn_id": "t", "tool_use_id": "call",
@@ -69,6 +69,25 @@ def test_async_timeout_and_unrelated_input(tmp_path, monkeypatch):
     alert.run_async("answer-async", tmp_path, {"session_id": "s", "prompt": "hello"})
     alert.run_async("start-async", tmp_path, event, interval=.02, max_duration=.07)
     assert len(cues) >= 2
+
+
+def test_plain_reply_stops_outstanding_questions_in_same_session(tmp_path, monkeypatch):
+    monkeypatch.setattr(alert, "play_cue", lambda: None)
+    event = {"session_id": "s", "turn_id": "t", "tool_use_id": "call",
+             "tool_input": {"questions": [{}]}}
+    worker = threading.Thread(target=alert.run_async, args=("start-async", tmp_path, event),
+                              kwargs={"interval": .02}, daemon=True)
+    worker.start()
+    directory = alert.async_directory(tmp_path, "s", "call")
+    for _ in range(100):
+        if directory.exists():
+            break
+        time.sleep(.01)
+    alert.run_async("answer-async", tmp_path, {"session_id": "other", "prompt": "hello"})
+    assert worker.is_alive()
+    alert.run_async("answer-async", tmp_path, {"session_id": "s", "prompt": "hello"})
+    worker.join(timeout=1)
+    assert not worker.is_alive()
 
 
 def test_async_answer_before_start_is_not_lost(tmp_path, monkeypatch):
@@ -80,3 +99,23 @@ def test_async_answer_before_start_is_not_lost(tmp_path, monkeypatch):
                     "</send_user_message_question_reply>"})
     alert.run_async("start-async", tmp_path, {"session_id": "s", "turn_id": "t",
                     "tool_use_id": "call", "tool_input": {"questions": [{}]}})
+
+
+def test_async_has_no_two_minute_cutoff(tmp_path, monkeypatch):
+    class Clock:
+        now = 0.0
+        def monotonic(self):
+            return self.now
+        def sleep(self, seconds):
+            self.now += seconds
+    clock = Clock()
+    monkeypatch.setattr(alert, "time", clock)
+    cues = []
+    def cue():
+        cues.append(clock.now)
+        if clock.now > 125:
+            (alert.async_directory(tmp_path, "s", "call") / "0.done").touch()
+    monkeypatch.setattr(alert, "play_cue", cue)
+    alert.run_async("start-async", tmp_path, {"session_id": "s", "turn_id": "t",
+                    "tool_use_id": "call", "tool_input": {"questions": [{}]}})
+    assert cues[-1] > 125
