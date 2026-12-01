@@ -257,7 +257,7 @@ class Broker:
         if self.gpio:
             try:
                 self.gpio.close()
-            except OSError:
+            except Exception:
                 pass
             self.gpio = None
         if self.thread:
@@ -471,7 +471,8 @@ class Broker:
             try:
                 process = subprocess.Popen([str(self.sound), cue], stdin=subprocess.DEVNULL,
                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                           start_new_session=True)
+                                           start_new_session=True,
+                                           env={**os.environ, "NODE_SOUND_GPIO_WAIT_SECONDS": ".2"})
                 process.wait(timeout=1)
             except subprocess.TimeoutExpired:
                 # The Bash engine has child processes: terminate only our cue
@@ -480,7 +481,10 @@ class Broker:
                     os.killpg(process.pid, signal.SIGTERM)
                     process.wait(timeout=.2)
                 except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, signal.SIGKILL)
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
                     process.wait()
                 except ProcessLookupError:
                     process.wait()
@@ -533,6 +537,7 @@ class Broker:
             "register": {"action"},
             "publish": {"message_id", "lines", "ttl_seconds", "priority", "dismissible", "action"},
             "claim": {"invocation_id", "lines"},
+            "complete": {"invocation_id"},
             "render": {"token", "lines"},
             "release": {"token"},
         }
@@ -583,7 +588,7 @@ class Broker:
                                                 PRIORITY[priority], self.sequence)
             self.redraw.set()
             return {"generation": screen.key}
-        if op == "claim":
+        if op in ("claim", "complete"):
             pending = self.pending
             if (not pending or pending.peer is not peer or doc.get("invocation_id") != pending.id
                     or pending.expires <= now or self.state.modal or
@@ -592,6 +597,10 @@ class Broker:
             if not any(msg.screen.key == pending.screen_key and msg.expires > now
                        for msg in self.messages.values()):
                 raise ValueError("expired invocation screen")
+            if op == "complete":
+                self.pending = None
+                self.redraw.set()
+                return {}
             frame = lines(doc.get("lines"))
             token = self.state.acquire(now)
             self.owner = peer
