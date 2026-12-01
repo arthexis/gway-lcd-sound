@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import os
 from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -75,9 +76,25 @@ def is_do_nothing_payload(line1: str, line2: str, label: str) -> bool:
     return False
 
 
+def read_text_generation(path: Path, *, errors="strict", max_bytes=None):
+    """Read one stable inode; never attribute old contents to a replacement."""
+    with path.open("r", encoding="utf-8", errors=errors) as stream:
+        before = os.fstat(stream.fileno())
+        if max_bytes is not None and before.st_size > max_bytes:
+            raise ValueError("oversized lockfile")
+        text = stream.read() if max_bytes is None else stream.read(max_bytes + 1)
+        after = os.fstat(stream.fileno())
+    def signature(info):
+        return (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
+    if signature(before) != signature(after):
+        raise OSError("lockfile changed during read")
+    return text, f"{path}:{signature(after)}"
+
+
 def read_channel_payload(path: Path, label: str, *, now: datetime) -> Payload | None:
     try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        raw, generation = read_text_generation(path, errors="replace")
+        lines = raw.splitlines()
     except FileNotFoundError:
         return None
     except OSError as exc:
@@ -95,7 +112,7 @@ def read_channel_payload(path: Path, label: str, *, now: datetime) -> Payload | 
     line2 = clean_line(lines[1] if len(lines) > 1 else "")
     if is_do_nothing_payload(line1, line2, label):
         return None
-    return Payload(line1=line1, line2=line2, label=label, expires_at=expires_at, source=path)
+    return Payload(line1=line1, line2=line2, label=label, expires_at=expires_at, source=path, generation=generation)
 
 
 def channel_lock_entries(lock_dir: Path, base_name: str) -> list[Path]:
@@ -136,7 +153,8 @@ def event_sort_key(path: Path) -> tuple[int, str]:
 
 def parse_event_lock(path: Path, *, now: datetime) -> EventPayload | None:
     try:
-        raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        raw, generation = read_text_generation(path, errors="replace")
+        raw_lines = raw.splitlines()
     except FileNotFoundError:
         return None
     except OSError as exc:
@@ -164,23 +182,24 @@ def parse_event_lock(path: Path, *, now: datetime) -> EventPayload | None:
     return EventPayload(lines=lines, expires_at=expires_at, source=path)
 
 
-def active_runner_payload(lock_dirs: Iterable[Path], *, now: datetime) -> Payload | None:
+def active_runner_payload(lock_dirs: Iterable[Path], *, now: datetime, excluded=()) -> Payload | None:
     """Persistent high-priority frame, expiring after abrupt job termination."""
     for lock_dir in lock_dirs:
         payload = read_channel_payload(lock_dir / RUNNER_LOCK, "actions-runner", now=now)
-        if payload and payload.has_text and payload.expires_at is not None:
+        if (payload and payload.has_text and payload.expires_at is not None
+                and payload.generation not in excluded):
             return payload
     return None
 
 
-def load_next_event(lock_dirs: Iterable[Path], *, now: datetime) -> EventPayload | None:
+def load_next_event(lock_dirs: Iterable[Path], *, now: datetime, excluded=()) -> EventPayload | None:
     candidates: list[Path] = []
     for lock_dir in lock_dirs:
         if lock_dir.is_dir():
             candidates.extend(lock_dir.glob(EVENT_GLOB))
     for path in sorted(candidates, key=event_sort_key):
         event = parse_event_lock(path, now=now)
-        if event is not None:
+        if event is not None and event.generation not in excluded:
             return event
     return None
 
