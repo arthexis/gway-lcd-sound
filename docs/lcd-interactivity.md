@@ -114,6 +114,22 @@ do not silently extend expired data.
 
 ## Sound
 
+The built-in `sound button` earcon is a single 180 Hz, 55 ms pulse.
+Emit it once at the debounced press, once at the 800 ms long-press
+arming deadline (while still held), and once at the 4000 ms cancellation
+threshold. No release cue or auto-repeat; a very long hold outside a modal
+still gives threshold feedback but performs no action. The second pulse
+is feedback only: long actions remain release-triggered and cancellation
+never also invokes them. The core exposes `take_feedback()` and its next
+one-shot `deadline`; the host drains after each transition and submits
+cues asynchronously to the existing local sound engine. Drain promptly;
+the three-entry buffer is bounded and discards oldest on overflow. The
+adapter must drop stale cues rather than play a delayed burst, respect mute,
+never suppress legitimate repeats via cooldown, and never delay cancellation
+or LCD updates while waiting for playback. Background alerts retain their
+normal audio arbitration. Field acceptance must confirm the low pulse is
+recognizable on the installed speaker; adjust frequency/duration if needed.
+
 The modal has no sound ownership. Applications, including modal owners,
 use the existing sound CLI/API, respecting mute, playback serialization
 and alert precedence. Background alerts remain audible while their LCD
