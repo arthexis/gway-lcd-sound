@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import os
+import stat
 from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -76,19 +77,27 @@ def is_do_nothing_payload(line1: str, line2: str, label: str) -> bool:
     return False
 
 
-def read_text_generation(path: Path, *, errors="strict", max_bytes=None):
+def generation_for_stat(path, info):
+    return f"{path}:{(info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)}"
+
+
+def read_text_generation(path: Path, *, errors="strict", max_bytes=None, nofollow=False):
     """Read one stable inode; never attribute old contents to a replacement."""
-    with path.open("r", encoding="utf-8", errors=errors) as stream:
+    flags = os.O_RDONLY | os.O_NONBLOCK
+    if nofollow:
+        flags |= os.O_NOFOLLOW
+    with os.fdopen(os.open(path, flags), "r", encoding="utf-8", errors=errors) as stream:
         before = os.fstat(stream.fileno())
+        if not stat.S_ISREG(before.st_mode):
+            raise OSError("lockfile is not regular")
         if max_bytes is not None and before.st_size > max_bytes:
             raise ValueError("oversized lockfile")
         text = stream.read() if max_bytes is None else stream.read(max_bytes + 1)
         after = os.fstat(stream.fileno())
-    def signature(info):
-        return (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
-    if signature(before) != signature(after):
+    generation = generation_for_stat(path, after)
+    if generation_for_stat(path, before) != generation:
         raise OSError("lockfile changed during read")
-    return text, f"{path}:{signature(after)}"
+    return text, generation
 
 
 def read_channel_payload(path: Path, label: str, *, now: datetime) -> Payload | None:
