@@ -179,7 +179,7 @@ def parse_event_lock(path: Path, *, now: datetime) -> EventPayload | None:
     if not message_lines:
         message_lines = ["", ""]
     lines = tuple(clean_line(line) for line in message_lines)
-    return EventPayload(lines=lines, expires_at=expires_at, source=path)
+    return EventPayload(lines=lines, expires_at=expires_at, source=path, generation=generation)
 
 
 def active_runner_payload(lock_dirs: Iterable[Path], *, now: datetime, excluded=()) -> Payload | None:
