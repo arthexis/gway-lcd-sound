@@ -5,6 +5,7 @@ consumes decisions and owns authorization, rendering and producer queues.
 """
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 from math import isfinite
 from secrets import token_urlsafe
@@ -38,6 +39,14 @@ class Interaction:
         self._screen: str | None = None
         self._owner: str | None = None
         self._consumed = False
+        self._long_armed = False
+        self._feedback: deque[str] = deque(maxlen=3)
+
+    def take_feedback(self) -> tuple[str, ...]:
+        """Drain threshold cues; host dispatches the same earcon asynchronously."""
+        feedback = tuple(self._feedback)
+        self._feedback.clear()
+        return feedback
 
     @property
     def deadline(self) -> float | None:
@@ -45,6 +54,8 @@ class Interaction:
         if self.modal:
             deadlines.append(self.modal.idle_until)
         if self._pressed_at is not None and not self._consumed:
+            if not self._long_armed:
+                deadlines.append(self._pressed_at + self.long_seconds)
             deadlines.append(self._pressed_at + self.cancel_seconds)
         return min(deadlines, default=None)
 
@@ -70,7 +81,13 @@ class Interaction:
     def advance(self, now: float) -> Decision | None:
         """Call at the next deadline (one-shot timer), not via GPIO polling."""
         if (self._pressed_at is not None and not self._consumed
+                and not self._long_armed
+                and now >= self._pressed_at + self.long_seconds):
+            self._long_armed = True
+            self._feedback.append("long-armed")
+        if (self._pressed_at is not None and not self._consumed
                 and now >= self._pressed_at + self.cancel_seconds):
+            self._feedback.append("cancel-threshold")
             self._consumed = True
             if self.modal and self.modal.token == self._owner:
                 return self.close(self._owner, reason="cancel")
@@ -86,6 +103,8 @@ class Interaction:
             self._screen = screen_id
             self._owner = self.modal.token if self.modal else None
             self._consumed = False
+            self._long_armed = False
+            self._feedback.append("pressed")
             if self.modal:
                 self.modal.idle_until = now + self.idle_seconds
         return decision
