@@ -568,10 +568,20 @@ class Runner:
             if payload.label == "clock":
                 utc = datetime.now(timezone.utc)
                 pages = (lines, ("UTC " + utc.strftime("%H:%M"), utc.strftime("%Y-%m-%d")))
-            elif payload.label in ("stats", "low", "uptime"):
+            elif (payload.label in ("stats", "low", "uptime") or
+                  payload.rotation_key in ("host", "health")):
                 pages = (lines, ("UPTIME", format_duration(boot_seconds())),
                          ("LOAD AVG", " ".join(f"{v:.2f}" for v in os.getloadavg())))
-            key = "normal:" + repr((payload.label, payload.generation, lines))
+            elif payload.rotation_key == "disk":
+                def free_space(path):
+                    try:
+                        stat = os.statvfs(path)
+                        return f"{stat.f_bavail * stat.f_frsize / 2**30:.1f} GiB"
+                    except OSError:
+                        return "Unavailable"
+                pages = (lines, ("ROOT FREE", free_space("/")),
+                         ("HOME FREE", free_space(Path.home())))
+            key = "normal:" + repr((payload.label, payload.rotation_key, payload.generation, lines))
             return Screen(key, lines, "normal", pages=pages)
         if source == "reports":
             return Screen("reports:" + repr((payload.generation, lines)), lines, "reports")
