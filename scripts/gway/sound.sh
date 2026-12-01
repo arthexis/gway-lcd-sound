@@ -132,6 +132,9 @@ PATTERNS = {
 }
 
 DESCRIPTIONS = {
+    "button": "short low button thump",
+    "button-long": "extended low button thump",
+    "button-cancel": "quick low double tap",
     "ok": "single high chirp",
     "notice": "two even mid chirps",
     "email": "quick rising mail triad",
