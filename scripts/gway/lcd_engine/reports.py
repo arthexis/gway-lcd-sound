@@ -109,10 +109,10 @@ def read_frames(lock_dirs, *, now=None):
     return []
 
 
-def current_payload(lock_dirs, *, now=None, monotonic=0.0):
+def current_payload(lock_dirs, *, now=None, monotonic=0.0, offset=0):
     now = now or datetime.now(timezone.utc)
     frames = read_frames(lock_dirs, now=now)
     if not frames:
         return None
-    frame, path = frames[int(monotonic // 10) % len(frames)]
-    return Payload(frame["line1"], frame["line2"], label="reports", source=path)
+    frame, path = frames[(int(monotonic // 10) + offset) % len(frames)]
+    return Payload(frame["line1"], frame["line2"], label="reports", source=path, generation=frame["id"])
