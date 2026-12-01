@@ -1,0 +1,218 @@
+"""Hardware-free local socket and event-driven interaction contracts."""
+import json
+from pathlib import Path
+import socket
+import sys
+import tempfile
+from datetime import datetime, timezone
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/gway"))
+from lcd_engine.interaction_host import Broker, Screen
+from lcd_engine.lockfiles import load_next_event
+
+
+class Clock:
+    now = 0.
+
+    def __call__(self):
+        return self.now
+
+
+class Peer:
+    def __init__(self, path):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.sock.settimeout(3)
+        self.sock.connect(str(path))
+
+    def receive(self):
+        return json.loads(self.sock.recv(16385))
+
+    def request(self, op, **fields):
+        self.sock.sendall(json.dumps({"version": 1, "op": op, **fields}).encode())
+        reply = self.receive()
+        assert reply["type"] == "response", reply
+        return reply
+
+    def close(self):
+        self.sock.close()
+
+
+@pytest.fixture
+def host():
+    clock = Clock()
+    with tempfile.TemporaryDirectory(prefix="lcd-int-") as root:
+        broker = Broker(Path(root) / "broker.sock", {"demo.details": {"id": "string"}},
+                        clock=clock)
+        broker.start()
+        peers = []
+        def connect():
+            peer = Peer(broker.path)
+            peers.append(peer)
+            return peer
+        try:
+            yield broker, clock, connect
+        finally:
+            for peer in peers:
+                peer.close()
+            broker.close()
+
+
+def move(broker, clock, peer, at, edge=None):
+    clock.now = at
+    if edge is not None:
+        broker.edge(edge)
+    else:
+        broker._wake()
+    return peer.request("status")
+
+
+def publish(peer, message_id="test", priority="normal", ttl=3600, **extra):
+    return peer.request("publish", message_id=message_id, lines=["TITLE", "DETAIL"],
+                        priority=priority, ttl_seconds=ttl, **extra)
+
+
+def enter(host):
+    broker, clock, connect = host
+    owner, observer = connect(), connect()
+    assert owner.request("register", action="demo.details")["ok"]
+    assert publish(observer, action={"id": "demo.details", "args": {"id": "123"}})["ok"]
+    broker.confirm(broker.selected_message().screen)
+    assert move(broker, clock, observer, 1., True)["last_feedback"] == "pressed"
+    assert move(broker, clock, observer, 1.81)["last_feedback"] == "long-armed"
+    move(broker, clock, observer, 2., False)
+    invocation = owner.receive()
+    assert invocation["type"] == "invoke"
+    assert invocation["args"] == {"id": "123"}
+    assert not observer.request("claim", invocation_id=invocation["invocation_id"],
+                                lines=["WRONG", "OWNER"])["ok"]
+    reply = owner.request("claim", invocation_id=invocation["invocation_id"],
+                          lines=["MODAL", "PAGE 1"])
+    assert reply["ok"]
+    return owner, observer, reply["token"]
+
+
+def test_modal_button_priority_and_cancel(host):
+    broker, clock, _ = host
+    owner, observer, token = enter(host)
+    assert broker.modal_screen().lines == ("MODAL", "PAGE 1")
+    assert publish(observer, "critical", "critical", ttl=100)["ok"]
+    assert broker.modal_screen().lines == ("MODAL", "PAGE 1")
+    assert broker.selected_message().message_id == "critical"
+    move(broker, clock, observer, 3., True)
+    move(broker, clock, observer, 3.2, False)
+    assert owner.receive()["gesture"] == "short"
+    assert owner.request("render", token=token, lines=["MODAL", "PAGE 2"])["ok"]
+    move(broker, clock, observer, 4., True)
+    assert move(broker, clock, observer, 4.81)["last_feedback"] == "long-armed"
+    assert move(broker, clock, observer, 8.)["last_feedback"] == "cancel-threshold"
+    assert owner.receive() == {"version": 1, "type": "terminal", "reason": "cancel"}
+    assert not observer.request("status")["modal"]
+    assert broker.selected_message().message_id == "critical"
+    move(broker, clock, observer, 9., False)
+    assert not owner.request("render", token=token, lines=["STALE", "TOKEN"])["ok"]
+
+
+def test_modal_timeout_not_renewed_by_render(host):
+    broker, clock, _ = host
+    owner, observer, token = enter(host)
+    move(broker, clock, observer, 100.)
+    assert owner.request("render", token=token, lines=["UPDATE", "NOT INPUT"])["ok"]
+    assert move(broker, clock, observer, 301.99)["modal"]
+    assert not move(broker, clock, observer, 302.)["modal"]
+    assert owner.receive()["reason"] == "timeout"
+
+
+def test_disconnect_releases_lease_and_registration(host):
+    broker, clock, connect = host
+    owner, observer, token = enter(host)
+    owner.close()
+    # EOF may be selected after a status packet, so retry a bounded number
+    # of barriers, never wait for the inactivity deadline.
+    for _ in range(10):
+        status = observer.request("status")
+        if not status["modal"]:
+            break
+    assert not status["modal"]
+    new_owner = connect()
+    assert new_owner.request("register", action="demo.details")["ok"]
+    assert not new_owner.request("render", token=token, lines=["STALE", "TOKEN"])["ok"]
+
+
+def test_registration_validation_and_generation_replacement(host):
+    broker, clock, connect = host
+    handler, sender = connect(), connect()
+    assert not handler.request("register", action="unlisted")["ok"]
+    assert handler.request("register", action="demo.details")["ok"]
+    assert not sender.request("register", action="demo.details")["ok"]
+    assert not publish(sender, action={"id": "demo.details", "args": {"id": 123}})["ok"]
+    assert publish(sender, action={"id": "demo.details", "args": {"id": "old"}})["ok"]
+    first = broker.selected_message()
+    broker.confirm(first.screen)
+    move(broker, clock, sender, 1., True)
+    assert publish(sender, action={"id": "demo.details", "args": {"id": "new"}})["ok"]
+    move(broker, clock, sender, 1.2, False)
+    assert broker.selected_message().screen.key != first.screen.key
+    assert broker.selected_message().screen.args == {"id": "new"}
+    broker.confirm(broker.selected_message().screen)
+    move(broker, clock, sender, 2., True)
+    move(broker, clock, sender, 3., False)
+    invoke = handler.receive()
+    assert invoke["args"] == {"id": "new"}
+    assert publish(sender)["ok"]
+    assert not handler.request("claim", invocation_id=invoke["invocation_id"],
+                               lines=["STALE", "CLAIM"])["ok"]
+
+
+def test_builtin_modal_and_short_advance(host):
+    broker, clock, connect = host
+    peer = connect()
+    screen = Screen("clock", ("CLOCK", "12:00"), "normal",
+                    pages=(("CLOCK", "12:00"), ("UTC", "18:00")))
+    broker.confirm(screen)
+    move(broker, clock, peer, 1., True)
+    move(broker, clock, peer, 1.2, False)
+    assert broker.take_shorts() == (screen,)
+    broker.confirm(screen)
+    move(broker, clock, peer, 2., True)
+    move(broker, clock, peer, 3., False)
+    assert broker.modal_screen().lines == ("CLOCK", "12:00")
+    move(broker, clock, peer, 4., True)
+    move(broker, clock, peer, 4.2, False)
+    assert broker.modal_screen().lines == ("UTC", "18:00")
+    move(broker, clock, peer, 5., True)
+    move(broker, clock, peer, 6., False)
+    assert broker.modal_screen() is None
+
+
+def test_queue_bounds_expiry_and_priority(host):
+    broker, clock, connect = host
+    peer = connect()
+    assert publish(peer, "short-lived", "critical", ttl=1)["ok"]
+    for n in range(31):
+        assert publish(peer, f"message-{n}")["ok"]
+    assert not publish(peer, "overflow")["ok"]
+    assert broker.selected_message().message_id == "short-lived"
+    move(broker, clock, peer, 1.)
+    assert publish(peer, "new-critical", "critical")["ok"]
+    assert broker.selected_message().message_id == "new-critical"
+    broker.confirm(broker.selected_message().screen)
+    move(broker, clock, peer, 2., True)
+    move(broker, clock, peer, 2.2, False)
+    assert broker.selected_message().message_id == "message-0"
+
+
+def test_legacy_event_dismissal_never_removes_replacement(tmp_path):
+    path = tmp_path / "lcd-event-1.lck"
+    path.write_text("OLD\nDETAIL\n2099-01-01T00:00:00+00:00\n")
+    now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    old = load_next_event([tmp_path], now=now)
+    assert load_next_event([tmp_path], now=now, excluded=[old.generation]) is None
+    replacement = tmp_path / "new"
+    replacement.write_text("NEW\nDETAIL\n2099-01-01T00:00:00+00:00\n")
+    replacement.replace(path)
+    current = load_next_event([tmp_path], now=now, excluded=[old.generation])
+    assert current.lines[0] == "NEW"
+    assert current.generation != old.generation
+    assert path.exists()
