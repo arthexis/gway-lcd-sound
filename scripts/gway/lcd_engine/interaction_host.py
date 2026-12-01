@@ -14,6 +14,7 @@ from pathlib import Path
 import queue
 import re
 import selectors
+import signal
 import socket
 import stat
 import struct
@@ -196,6 +197,8 @@ class Broker:
         self.modal_page = 0
         self.shorts = deque(maxlen=16)
         self.last_gesture = None
+        self.last_feedback = None
+        self.press_count = 0
         self.selector = None
         self.listener = None
         self.wake_in = self.wake_out = None
@@ -252,7 +255,10 @@ class Broker:
         self._wake()
         self.redraw.set()
         if self.gpio:
-            self.gpio.close()
+            try:
+                self.gpio.close()
+            except OSError:
+                pass
             self.gpio = None
         if self.thread:
             self.thread.join(timeout=2)
@@ -271,6 +277,7 @@ class Broker:
             self.selector.close()
         if self.bound:
             self.path.unlink(missing_ok=True)
+            self.bound = False
         if self.lock_fd is not None:
             os.close(self.lock_fd)
             self.lock_fd = None
@@ -323,7 +330,8 @@ class Broker:
             del self.messages[key]
         if expired:
             self.redraw.set()
-        if self.pending and self.pending.expires <= now:
+        if self.pending and (self.pending.expires <= now or not any(
+                msg.screen.key == self.pending.screen_key for msg in self.messages.values())):
             self.pending = None
             self.redraw.set()
 
@@ -437,11 +445,17 @@ class Broker:
                                          "action": screen.action, "args": screen.args or {}}):
                     self.pending = None
 
-    def _feedback(self):
-        # Bounded queue and no delayed burst after an alert owns playback.
-        for cue in self.state.take_feedback():
+    def _feedback(self, at):
+        # A delayed timer can cross multiple thresholds. Retain the latest
+        # audible cue rather than emitting a burst that no longer reflects input.
+        feedback = self.state.take_feedback()
+        for cue in feedback:
+            self.last_feedback = cue
+            if cue == "pressed":
+                self.press_count += 1
+        if feedback:
             try:
-                self.cues.put_nowait((CUES[cue], self.clock()))
+                self.cues.put_nowait((CUES[feedback[-1]], at))
             except queue.Full:
                 pass
 
@@ -453,11 +467,24 @@ class Broker:
             cue, at = item
             if self.sound is None or self.clock() - at > .35:
                 continue
+            process = None
             try:
-                subprocess.run([str(self.sound), cue], stdin=subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               timeout=1, check=False)
-            except (OSError, subprocess.TimeoutExpired):
+                process = subprocess.Popen([str(self.sound), cue], stdin=subprocess.DEVNULL,
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                           start_new_session=True)
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                # The Bash engine has child processes: terminate only our cue
+                # process group so stale feedback cannot play after an alert.
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                    process.wait(timeout=.2)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait()
+                except ProcessLookupError:
+                    process.wait()
+            except OSError:
                 pass
 
     def _drain_edges(self):
@@ -479,7 +506,7 @@ class Broker:
             key = self.confirmed.key if self.confirmed else None
             decision = self.state.press(at, key) if pressed else self.state.release(at, key)
             self._decision(decision, at)
-            self._feedback()
+            self._feedback(at)
             self.redraw.set()
 
     def _accept(self):
@@ -514,7 +541,9 @@ class Broker:
         if op == "status":
             return {"gpio": self.gpio is not None, "modal": self.state.modal is not None,
                     "queued": len(self.messages), "registered": sorted(self.handlers),
-                    "last_gesture": self.last_gesture}
+                    "last_gesture": self.last_gesture,
+                    "last_feedback": self.last_feedback, "press_count": self.press_count,
+                    "screen_kind": self.confirmed.kind if self.confirmed else None}
         if op == "register":
             action = identifier(doc.get("action"))
             if action not in self.registry or self.handlers.get(action, peer) is not peer:
@@ -580,7 +609,7 @@ class Broker:
             self.modal_lines = lines(doc.get("lines"))
             self.redraw.set()
             return {}
-        # Return response before the terminal event; caller can distinguish both.
+        # The asynchronous terminal event can precede this operation's response.
         self._finish(self.state.close(token))
         return {"released": True}
 
@@ -616,7 +645,7 @@ class Broker:
                     self._drain_edges()
                     now = self.clock()
                     self._decision(self.state.advance(now), now)
-                    self._feedback()
+                    self._feedback(now)
                     self._prune(now)
                     for key, _ in ready:
                         if key.data == "wake":
