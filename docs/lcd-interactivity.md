@@ -57,8 +57,12 @@ only its read inode/content generation without deleting the producer file.
 The dismissal history is bounded to 256 generations and is not persistent.
 A short press on a Reports frame advances its existing carousel.
 Persistent undervoltage and voice indicators are not dismissible. Built-in
-clock and low/stats/uptime screens offer read-only detail pages: short pages,
-long exits, and the same unconditional cancel/idle timeout applies.
+clock and low/stats/uptime screens offer read-only detail pages. The generated
+system-info rotation also exposes details for HOST and health (uptime and
+load averages) and DISK (root/home free space). The publisher's existing
+frame-key comments identify these read-only actions; other script frames
+remain display-only. Short pages, long exits, and the same unconditional
+cancel/idle timeout applies.
 
 The three cues use the release-owned local sound engine, not a legacy
 /usr/local/bin/sound: button (180 Hz, 55 ms), button-long (180 Hz, 120 ms)
