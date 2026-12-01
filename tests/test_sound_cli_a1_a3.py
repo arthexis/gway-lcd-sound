@@ -44,3 +44,12 @@ def test_lcd_notification_and_read_only_status(tmp_path):
     assert "MUTED" in lcd.read_text()
     assert cli(tmp_path, "sound.sh", "unmute").returncode == 0
     assert "UNMUTED" in lcd.read_text()
+
+
+def test_button_cues_are_listed_and_playable(tmp_path):
+    listing = cli(tmp_path, "sound.sh", "list")
+    assert listing.returncode == 0
+    names = {line.split()[0] for line in listing.stdout.splitlines() if line.strip()}
+    for name in ("button", "button-long", "button-cancel"):
+        assert name in names
+        assert cli(tmp_path, "sound.sh", name, "--dry-run").returncode == 0
