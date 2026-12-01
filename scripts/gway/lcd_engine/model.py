@@ -12,6 +12,7 @@ class Payload:
     label: str
     expires_at: datetime | None = None
     source: Path | None = None
+    generation: str | None = None
 
     @property
     def has_text(self) -> bool:
@@ -23,6 +24,7 @@ class EventPayload:
     lines: tuple[str, ...]
     expires_at: datetime
     source: Path
+    generation: str | None = None
 
 
 @dataclass
