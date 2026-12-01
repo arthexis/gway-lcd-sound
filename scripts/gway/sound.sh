@@ -73,6 +73,9 @@ NOISE_ALARM_SUPPRESS_SECONDS = float(
 )
 
 PATTERNS = {
+    "button": (
+        (180, 0.055, 0.0),
+    ),
     "ok": (
         (1047, 0.075, 0.0),
     ),
