@@ -156,7 +156,7 @@ def default_gateways(iface: str) -> tuple[str, ...] | None:
         return None
 
 
-def scan_batch(iface: str, iface_net: ipaddress.IPv4Interface, state: DiscoveryState) -> list[str]:
+def scan_batch(iface: str, iface_net: ipaddress.IPv4Interface, state: DiscoveryState) -> list[tuple[str, int | None, str]]:
     now = time.monotonic()
     if now < state.next_scan:
         return []
@@ -172,8 +172,12 @@ def scan_batch(iface: str, iface_net: ipaddress.IPv4Interface, state: DiscoveryS
     with ThreadPoolExecutor(max_workers=SCAN_WORKERS) as pool:
         futures = {pool.submit(ping_host, ip, 1, iface): ip for ip in batch}
         for future in as_completed(futures):
-            if future.result()[0]:
-                found.append(futures[future])
+            try:
+                ok, ttl, output = future.result()
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            if ok:
+                found.append((futures[future], ttl, output))
     if found:
         state.cursor = 0
         state.backoff = 60
@@ -182,7 +186,7 @@ def scan_batch(iface: str, iface_net: ipaddress.IPv4Interface, state: DiscoveryS
         state.cursor = 0
         state.next_scan = now + state.backoff
         state.backoff = min(state.backoff * 2, 600)
-    return sorted(found, key=ipaddress.ip_address)
+    return sorted(found, key=lambda item: ipaddress.ip_address(item[0]))
 
 
 def load_previous_ip(state_file: Path) -> str:
@@ -231,8 +235,8 @@ def choose_device(iface: str, state_file: Path, allow_scan: bool = True,
     if not scanned:
         return None
     refreshed = {item["ip"]: item for item in parse_neighbors(iface)}
-    ip = scanned[0]
-    return dict(refreshed.get(ip, {"ip": ip, "mac": "", "state": "PING"}), ttl=None, ping="")
+    ip, ttl, output = scanned[0]
+    return dict(refreshed.get(ip, {"ip": ip, "mac": "", "state": "PING"}), ttl=ttl, ping=output)
 
 
 def tcp_banner(ip: str, port: int, timeout: float = 1.5) -> str:
