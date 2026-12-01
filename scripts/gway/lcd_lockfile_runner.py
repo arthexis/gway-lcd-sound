@@ -38,6 +38,7 @@ from lcd_engine.lockfiles import (
     configure_logger, parse_datetime, is_do_nothing_payload,
     read_channel_payload, channel_lock_entries, load_channel_payloads,
     event_sort_key, parse_event_lock, active_runner_payload, load_next_event,
+    generation_for_stat,
     parse_channel_order, load_channel_order, load_rotation_script,
 )
 
@@ -366,7 +367,12 @@ class Runner:
             EVENT_INTERRUPT = False
         if self.event is not None:
             current_signature = self.event_file_signature(self.event.source)
+            try:
+                generation = generation_for_stat(self.event.source, self.event.source.stat())
+            except OSError:
+                generation = None
             if (current_signature != self.event_signature or
+                    (self.event.generation is not None and generation != self.event.generation) or
                     self.event.generation in self.dismissed):
                 # The producer superseded the cached frame. Reload it now,
                 # even when the old expiry has not elapsed.
@@ -616,7 +622,7 @@ class Runner:
                             event_payload = None
                             scheduler = new_scheduler()
                         elif screen.kind == "reports":
-                            self.reports_offset = (self.reports_offset + 1) % 16
+                            self.reports_offset += 1
                     modal = broker.modal_screen()
                     if modal is not None:
                         was_modal = True
