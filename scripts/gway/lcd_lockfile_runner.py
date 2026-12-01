@@ -16,6 +16,7 @@ import signal
 import subprocess
 import sys
 import time
+from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -26,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lcd_engine.model import Payload, EventPayload, ChannelState
 from lcd_engine.rendering import clean_line, scroll_segment
 from lcd_engine.scheduler import Scheduler
+from lcd_engine.interaction_host import Broker, Screen, load_registry, socket_path
 from lcd_engine.reports import current_payload as reports_payload
 from lcd_engine.notifications import current_payload as notice_payload
 from lcd_engine.undervoltage import Incident, read_active, display_time
@@ -36,6 +38,7 @@ from lcd_engine.lockfiles import (
     configure_logger, parse_datetime, is_do_nothing_payload,
     read_channel_payload, channel_lock_entries, load_channel_payloads,
     event_sort_key, parse_event_lock, active_runner_payload, load_next_event,
+    generation_for_stat,
     parse_channel_order, load_channel_order, load_rotation_script,
 )
 
@@ -194,6 +197,9 @@ class Runner:
         self.last_hardware_attempt = 0.0
         self.last_history_frame: tuple[str, str, str] | None = None
         self.undervoltage = Incident(STATE_DIR / 'undervoltage.json')
+        self.interactive: Broker | None = None
+        self.dismissed = deque(maxlen=256)
+        self.reports_offset = 0
 
     def setup(self) -> None:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -361,7 +367,13 @@ class Runner:
             EVENT_INTERRUPT = False
         if self.event is not None:
             current_signature = self.event_file_signature(self.event.source)
-            if current_signature != self.event_signature:
+            try:
+                generation = generation_for_stat(self.event.source, self.event.source.stat())
+            except OSError:
+                generation = None
+            if (current_signature != self.event_signature or
+                    (self.event.generation is not None and generation != self.event.generation) or
+                    self.event.generation in self.dismissed):
                 # The producer superseded the cached frame. Reload it now,
                 # even when the old expiry has not elapsed.
                 self.event = None
@@ -376,7 +388,7 @@ class Runner:
                     pass
                 self.event = None
                 self.event_signature = None
-        self.event = load_next_event(self.lock_dirs, now=now)
+        self.event = load_next_event(self.lock_dirs, now=now, excluded=self.dismissed)
         self.event_signature = (self.event_file_signature(self.event.source)
                                 if self.event is not None else None)
         self.event_line_index = 0
@@ -389,7 +401,7 @@ class Runner:
         line2 = event.lines[self.event_line_index + 1] if len(event.lines) > self.event_line_index + 1 else ""
         if max_index:
             self.event_line_index = (self.event_line_index + 1) % (max_index + 1)
-        return Payload(line1=line1, line2=line2, label="event", expires_at=event.expires_at, source=event.source)
+        return Payload(line1=line1, line2=line2, label="event", expires_at=event.expires_at, source=event.source, generation=event.generation)
 
     def frame_for_payload(self, payload: Payload, step: int) -> tuple[str, str]:
         return scroll_segment(payload.line1, step), scroll_segment(payload.line2, step)
@@ -403,7 +415,7 @@ class Runner:
         source: str = "normal",
         origin: str = "",
         voice_dots: int | None = None,
-    ) -> None:
+    ) -> bool:
         row1 = line1[:COLUMNS].ljust(COLUMNS)
         row2 = line2[:COLUMNS].ljust(COLUMNS)
         WORK_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -427,7 +439,7 @@ class Runner:
             compact_history(HISTORY_FILE)
         self.ensure_lcd()
         if self.lcd is None:
-            return
+            return False
         try:
             if voice_dots is None:
                 self.lcd.write_frame(row1, row2)
@@ -449,6 +461,7 @@ class Runner:
                 os.replace(temp, CURRENT_FRAME_FILE)
             finally:
                 temp.unlink(missing_ok=True)
+            return True
         except Exception as exc:
             log("lcd-write-failed", error=str(exc), label=label)
             try:
@@ -457,6 +470,7 @@ class Runner:
                 pass
             self.lcd = None
             self.bus = None
+            return False
 
     @staticmethod
     def show_current(*, as_json: bool = False) -> int:
@@ -521,18 +535,111 @@ class Runner:
             )
         return 0
 
+    def setup_interaction(self) -> None:
+        if not getattr(self.args, "button", False) or self.args.no_hardware:
+            return
+        broker = None
+        try:
+            registry = load_registry(self.args.button_registry)
+            broker = Broker(socket_path(), registry,
+                            sound=Path(__file__).resolve().parent / "sound.sh")
+            broker.start(gpio_chip=self.args.button_chip, gpio_pin=self.args.button_pin)
+            self.interactive = broker
+            log("lcd-interaction-ready", gpio=self.args.button_pin, chip=self.args.button_chip)
+        except Exception as exc:
+            # Optional hardware must never prevent normal LCD operation.
+            if broker is not None and broker.thread is not None:
+                broker.close()
+            log("lcd-interaction-unavailable", error=str(exc))
+
+    def wait_frame(self) -> None:
+        if self.interactive is not None:
+            self.interactive.wait_render(self.args.poll_seconds)
+        else:
+            time.sleep(self.args.poll_seconds)
+
+    def interaction_screen(self, payload: Payload, source: str) -> Screen:
+        lines = (payload.line1, payload.line2)
+        if source in ("warning", "voice"):
+            return Screen(source, lines, source, False)
+        if source == "normal":
+            # Built-in read-only pages. No additional child processes.
+            pages = ()
+            if payload.label == "clock":
+                utc = datetime.now(timezone.utc)
+                pages = (lines, ("UTC " + utc.strftime("%H:%M"), utc.strftime("%Y-%m-%d")))
+            elif payload.label in ("stats", "low", "uptime"):
+                pages = (lines, ("UPTIME", format_duration(boot_seconds())),
+                         ("LOAD AVG", " ".join(f"{v:.2f}" for v in os.getloadavg())))
+            key = "normal:" + repr((payload.label, payload.generation, lines))
+            return Screen(key, lines, "normal", pages=pages)
+        if source == "reports":
+            return Screen("reports:" + repr((payload.generation, lines)), lines, "reports")
+        if payload.generation:
+            return Screen("legacy:" + payload.generation, lines, "legacy")
+        return Screen(source + ":" + repr((payload.label, lines)), lines, source, False)
+
+    def render_interactive(self, screen: Screen | None, line1: str, line2: str,
+                           label: str, **kwargs) -> None:
+        broker = self.interactive
+        if broker:
+            broker.invalidate(screen.key if screen else None)
+        confirmed = self.write_frame(line1, line2, label, **kwargs)
+        if broker:
+            if confirmed and screen is not None:
+                broker.confirm(screen)
+            else:
+                broker.invalidate()
+
     def run_forever(self) -> int:
         self.setup()
-        scheduler = Scheduler(
-            rotation_seconds=self.args.rotation_seconds,
-            event_seconds=self.args.event_seconds,
-        )
+        self.setup_interaction()
+        def new_scheduler():
+            return Scheduler(rotation_seconds=self.args.rotation_seconds,
+                             event_seconds=self.args.event_seconds)
+        scheduler = new_scheduler()
         normal_payload: Payload | None = None
         event_payload: Payload | None = None
         event_source: Path | None = None
         last_event: EventPayload | None = None
+        was_modal = False
         try:
             while not STOP:
+                broker = self.interactive
+                if broker is not None and not broker.thread.is_alive():
+                    log("lcd-interaction-stopped")
+                    broker.close()
+                    self.interactive = broker = None
+                if broker:
+                    for screen in broker.take_shorts():
+                        if screen.kind == "normal":
+                            if normal_payload is not None and self.order:
+                                self.order_index = (self.order_index + 1) % len(self.order)
+                            normal_payload = None
+                            scheduler = new_scheduler()
+                        elif screen.kind == "legacy":
+                            self.dismissed.append(screen.key.removeprefix("legacy:"))
+                            event_payload = None
+                            scheduler = new_scheduler()
+                        elif screen.kind == "reports":
+                            self.reports_offset += 1
+                    modal = broker.modal_screen()
+                    if modal is not None:
+                        was_modal = True
+                        step = int(time.monotonic() / max(self.args.poll_seconds, .05))
+                        self.render_interactive(
+                            modal, scroll_segment(modal.lines[0], step),
+                            scroll_segment(modal.lines[1], step), "modal",
+                            source="modal", origin="interaction")
+                        self.wait_frame()
+                        continue
+                    if was_modal:
+                        scheduler = new_scheduler()
+                        event_payload = None
+                        was_modal = False
+                    if broker.frozen():
+                        self.wait_frame()
+                        continue
                 if self.args.stop_embedded:
                     self.stop_embedded_lcd_runner()
                 now = now_utc()
@@ -540,43 +647,55 @@ class Runner:
                 self.configure_order()
                 if normal_payload is None:
                     normal_payload = self.current_payload(now)
-                runner = active_runner_payload(self.lock_dirs, now=now)
+                runner = active_runner_payload(self.lock_dirs, now=now, excluded=self.dismissed)
                 event = self.active_event(now) if runner is None else None
                 if event is None:
                     event_payload = None
                     event_source = None
                     last_event = None
-                elif event_payload is None or event.source != event_source or event != last_event:
+                elif (event_payload is None or event.source != event_source or
+                      event != last_event or event.generation != last_event.generation):
                     event_source = event.source
                     event_payload = self.event_payload(event)
                     last_event = event
                 monotonic = time.monotonic()
-                notice = notice_payload(self.lock_dirs, now=now, monotonic=monotonic)
+                notice = notice_payload(self.lock_dirs, now=now, monotonic=monotonic,
+                                        excluded=self.dismissed)
                 urgent = notice if notice and notice.label in ("notice-critical", "notice-error") else None
                 minor = notice if notice and not urgent else None
-                reports = reports_payload(self.lock_dirs, now=now, monotonic=monotonic) if not runner and not event else None
+                reports = reports_payload(self.lock_dirs, now=now, monotonic=monotonic,
+                                          offset=self.reports_offset) if not runner and not event else None
+                message = broker.selected_message() if broker else None
+                app = (Payload(*message.screen.lines, label="interactive",
+                               generation=message.screen.key) if message else None)
+                app_urgent = app if message and message.priority <= 1 else None
+                app_minor = app if message and not app_urgent else None
                 choice = scheduler.tick(
-                    now=now,
-                    monotonic=monotonic,
-                    runner=urgent or runner,
-                    event=event_payload or minor or reports,
+                    now=now, monotonic=monotonic,
+                    runner=urgent or app_urgent or runner,
+                    event=event_payload or app_minor or minor or reports,
                     normal=normal_payload,
                 )
                 warning = self.undervoltage_payload()
                 voice = read_voice(self.lock_dirs, monotonic)
-                if voice and not warning and not urgent:
+                if voice and not warning and not urgent and not app_urgent:
                     line1 = "CODEX VOICE ON" if voice.mode == "on" else "CODEX VOICE OFF"
-                    self.write_frame(line1, "", "voice", source="voice", origin=str(voice.source),
-                                     voice_dots=voice.dots if voice.mode == "on" else None)
-                    time.sleep(self.args.poll_seconds)
+                    screen = Screen("voice", (line1, ""), "voice", False) if broker else None
+                    self.render_interactive(screen, line1, "", "voice", source="voice",
+                                            origin=str(voice.source),
+                                            voice_dots=voice.dots if voice.mode == "on" else None)
+                    self.wait_frame()
                     continue
                 shown = warning or choice.payload
                 line1, line2 = self.frame_for_payload(shown, 0 if warning else choice.scroll_step)
-                self.write_frame(
-                    line1,
-                    line2,
-                    shown.label,
-                    source="warning" if warning else shown.label if shown.label.startswith("notice-") else "reports" if shown.label == "reports" else choice.source,
+                source = ("warning" if warning else shown.label if shown.label.startswith("notice-")
+                          else "interactive" if shown is app else "reports" if shown.label == "reports"
+                          else choice.source)
+                screen = None
+                if broker:
+                    screen = message.screen if shown is app else self.interaction_screen(shown, source)
+                self.render_interactive(
+                    screen, line1, line2, shown.label, source=source,
                     origin=str(shown.source) if shown.source else shown.label,
                 )
                 if choice.advance_normal:
@@ -585,8 +704,10 @@ class Runner:
                     normal_payload = None
                 if choice.advance_event:
                     event_payload = None
-                time.sleep(self.args.poll_seconds)
+                self.wait_frame()
         finally:
+            if self.interactive:
+                self.interactive.close()
             self.cleanup_pid_files()
             if self.lcd is not None:
                 self.lcd.close()
@@ -612,6 +733,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--rotation-seconds", type=float, default=float(os.environ.get("LCD_ROTATION_SECONDS", "10")))
     parser.add_argument("--event-seconds", type=float, default=float(os.environ.get("LCD_EVENT_FRAME_SECONDS", "10")))
     parser.add_argument("--poll-seconds", type=float, default=float(os.environ.get("LCD_POLL_SECONDS", "0.5")))
+    parser.add_argument("--button", action="store_true", default=os.environ.get("LCD_BUTTON_ENABLED") == "1",
+                        help="Enable local event-driven GPIO and modal interaction.")
+    parser.add_argument("--button-pin", type=int, default=int(os.environ.get("LCD_BUTTON_PIN", "17")))
+    parser.add_argument("--button-chip", type=int, default=int(os.environ.get("LCD_BUTTON_CHIP", "0")))
+    parser.add_argument("--button-registry", default=os.environ.get("LCD_INTERACTION_REGISTRY"),
+                        help="Local action allowlist and argument schemas.")
     parser.add_argument("--no-hardware", action="store_true", help="Write only the fallback work/history files.")
     parser.add_argument("--stop-embedded", action="store_true", help="Stop embedded apps.screens.lcd_screen.runner processes owned by this user.")
     parser.add_argument("--once", action="store_true", help="Render one frame and exit.")

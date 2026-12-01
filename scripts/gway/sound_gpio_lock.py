@@ -48,11 +48,11 @@ def playback_lock(name="gpio-playback", timeout=10, shared=False):
 
 
 @contextmanager
-def alert_playback():
+def alert_playback(timeout=10):
     # Shared intent lock is held while waiting for and playing the alert.
     # Multiple waiting alerts prevent music from barging between them.
-    with playback_lock("gpio-alert-intent", shared=True):
-        with playback_lock():
+    with playback_lock("gpio-alert-intent", shared=True, timeout=timeout):
+        with playback_lock(timeout=timeout):
             yield
 
 

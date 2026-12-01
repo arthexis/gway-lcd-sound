@@ -430,7 +430,8 @@ def play_pattern(name, *, pin, volume, backend, device, dry_run=False):
         except Exception as exc:
             log_backend(f"sound={name} backend=audio failed={exc!r}")
             raise
-    with alert_playback():
+    # Button feedback is opportunistic: never wait behind an alert.
+    with alert_playback(timeout=0 if name in ("button", "button-long", "button-cancel") else 10):
         if playback_muted():
             return
         mark_noise_alarm_suppressed(name, backend, pattern)

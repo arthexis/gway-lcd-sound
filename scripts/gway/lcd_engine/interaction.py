@@ -49,6 +49,10 @@ class Interaction:
         return feedback
 
     @property
+    def held(self) -> bool:
+        return self._pressed_at is not None and not self._consumed
+
+    @property
     def deadline(self) -> float | None:
         deadlines = []
         if self.modal:

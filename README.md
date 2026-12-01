@@ -55,6 +55,10 @@ temporary compatibility alias only when an audited consumer still needs it.
 
 OCPP-CSMS trusted self-hosted simulator CI uses this same installer and validates the installed LCD runner, status publisher, and sound monitor; passing this check does not substitute for a physical I²C/audio field test.
 
+## Optional physical LCD interaction
+
+See [LCD interactivity v1](docs/lcd-interactivity.md) for the event-driven BCM17 button, contextual actions, local publisher protocol, modal ownership and operator setup. Disabled by default; no GPIO access is granted to applications.
+
 ## Validation
 
 ```bash
