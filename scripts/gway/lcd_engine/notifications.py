@@ -17,6 +17,7 @@ import tempfile
 import unicodedata
 
 from .model import Payload
+from .lockfiles import read_text_generation
 
 SCHEMA = "gway-notification/v1"
 MAX_BYTES = 4096
@@ -222,7 +223,7 @@ def store_notice(root, doc, *, now=None):
     return path
 
 
-def read_notices(lock_dirs, *, now=None):
+def read_notices(lock_dirs, *, now=None, excluded=(), include_generation=False):
     now = now or datetime.now(timezone.utc)
     found = []
     for root in lock_dirs:
@@ -234,7 +235,10 @@ def read_notices(lock_dirs, *, now=None):
                 info = path.lstat()
                 if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES or info.st_size < 1:
                     continue
-                record = json.loads(path.read_text(encoding="utf-8"))
+                raw, generation = read_text_generation(path, max_bytes=MAX_BYTES)
+                if generation in excluded:
+                    continue
+                record = json.loads(raw)
                 if (type(record) is not dict or set(record) != {"schema", "notice", "expires_at"}
                         or record["schema"] != 1):
                     continue
@@ -242,21 +246,23 @@ def read_notices(lock_dirs, *, now=None):
                 if expiry is None or not now < expiry <= now + timedelta(seconds=301):
                     continue
                 doc = valid_notice(record["notice"])
-                found.append((PRIORITY[doc["severity"]], _identity(doc), doc, path))
+                item = (PRIORITY[doc["severity"]], _identity(doc), doc, path)
+                found.append((*item, generation) if include_generation else item)
             except (OSError, ValueError, TypeError):
                 continue
     return sorted(found, key=lambda item: (item[0], item[1]))[:MAX_ACTIVE]
 
 
-def current_payload(lock_dirs, *, now=None, monotonic=0.0):
-    notices = read_notices(lock_dirs, now=now)
+def current_payload(lock_dirs, *, now=None, monotonic=0.0, excluded=()):
+    notices = read_notices(lock_dirs, now=now, excluded=excluded, include_generation=True)
     if not notices:
         return None
     # All pages from one episode stay together, with fair rotation among
     # notices of the same severity; critical alerts outrank lower levels.
     best = notices[0][0]
     eligible = [item for item in notices if item[0] == best]
-    page_sets = [(render(doc), path) for _rank, _key, doc, path in eligible]
-    pages = [(page, path) for group, path in page_sets for page in group]
-    (line1, line2), path = pages[int(monotonic // 5) % len(pages)]
-    return Payload(line1, line2, label="notice-" + eligible[0][2]["severity"], source=path)
+    page_sets = [(render(doc), path, generation) for _rank, _key, doc, path, generation in eligible]
+    pages = [(page, path, generation) for group, path, generation in page_sets for page in group]
+    (line1, line2), path, generation = pages[int(monotonic // 5) % len(pages)]
+    return Payload(line1, line2, label="notice-" + eligible[0][2]["severity"], source=path,
+                   generation=generation)
