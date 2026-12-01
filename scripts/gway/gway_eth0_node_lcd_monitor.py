@@ -14,6 +14,7 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,10 @@ DEFAULT_LOCK_FILE = Path.home() / ".local" / "state" / "lcd-lockfiles" / "lcd-lo
 DEFAULT_STATE_FILE = Path("/home/arthe/.local/state/gway-eth0-node-lcd/state.json")
 DEFAULT_INTERVAL = 15
 LCD_WIDTH = 16
+NEIGHBOR_BUDGET = 4
+SCAN_BATCH = 8
+SCAN_WORKERS = 4
+IDENTITY_TTL = 120
 BAD_NEIGHBOR_STATES = {"FAILED", "INCOMPLETE", "NOARP"}
 RASPBERRY_PI_OUIS = {
     "2C:CF:67",
@@ -105,9 +110,9 @@ def interface_network(iface: str) -> ipaddress.IPv4Interface | None:
     return None
 
 
-def ping_host(ip: str, timeout: int = 1) -> tuple[bool, int | None, str]:
+def ping_host(ip: str, timeout: int = 1, iface: str = DEFAULT_IFACE) -> tuple[bool, int | None, str]:
     try:
-        result = run_command(["ping", "-c", "1", "-W", str(timeout), ip], timeout=timeout + 1.5)
+        result = run_command(["ping", "-I", iface, "-c", "1", "-W", str(timeout), ip], timeout=timeout + 1.5)
     except subprocess.TimeoutExpired:
         return False, None, ""
     output = f"{result.stdout}\n{result.stderr}"
@@ -116,31 +121,68 @@ def ping_host(ip: str, timeout: int = 1) -> tuple[bool, int | None, str]:
     return result.returncode == 0, ttl, output.strip()
 
 
-def scan_same_24(iface: str, workers: int = 32) -> list[str]:
-    iface_net = interface_network(iface)
-    if iface_net is None:
+@dataclass
+class DiscoveryState:
+    context: tuple[str, str, tuple[str, ...] | None] | None = None
+    cursor: int = 0
+    next_scan: float = 0
+    backoff: int = 60
+    identity: dict[str, Any] = field(default_factory=dict)
+    identity_key: tuple[str, str] | None = None
+    identity_until: float = 0
+
+    def reset(self, context=None):
+        self.context = context
+        self.cursor = 0
+        self.next_scan = 0
+        self.backoff = 60
+        self.identity.clear()
+        self.identity_key = None
+        self.identity_until = 0
+
+
+def default_gateways(iface: str) -> tuple[str, ...] | None:
+    """None means route state is unknown; never scan in that case."""
+    try:
+        result = run_command(["ip", "-j", "-4", "route", "show", "default", "dev", iface], timeout=3)
+        if result.returncode:
+            return None
+        routes = json.loads(result.stdout)
+        if not isinstance(routes, list):
+            return None
+        # Even an on-link default route with no gateway denotes an uplink.
+        return tuple(sorted(str(route.get("gateway") or "") for route in routes))
+    except (ValueError, TypeError, AttributeError, OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def scan_batch(iface: str, iface_net: ipaddress.IPv4Interface, state: DiscoveryState) -> list[str]:
+    now = time.monotonic()
+    if now < state.next_scan:
         return []
-
-    if iface_net.network.prefixlen < 24:
-        network = ipaddress.ip_network(f"{iface_net.ip}/24", strict=False)
-    else:
-        network = iface_net.network
-
-    local_ip = str(iface_net.ip)
-    hosts = [str(ip) for ip in network.hosts() if str(ip) != local_ip]
-    hosts = hosts[:512]
-    found: list[str] = []
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        future_map = {pool.submit(ping_host, ip, 1): ip for ip in hosts}
-        for future in as_completed(future_map):
-            ip = future_map[future]
-            try:
-                ok, _ttl, _output = future.result()
-            except Exception:
-                ok = False
-            if ok:
-                found.append(ip)
-    return sorted(found, key=lambda value: ipaddress.ip_address(value))
+    network = (ipaddress.ip_network(f"{iface_net.ip}/24", strict=False)
+               if iface_net.network.prefixlen < 24 else iface_net.network)
+    hosts = [str(ip) for ip in network.hosts() if ip != iface_net.ip]
+    # Common directly attached peers first, then cover every remaining address.
+    if len(hosts) > 4:
+        hosts = hosts[:3] + hosts[-1:] + hosts[3:-1]
+    batch = hosts[state.cursor:state.cursor + SCAN_BATCH]
+    state.cursor += len(batch)
+    found = []
+    with ThreadPoolExecutor(max_workers=SCAN_WORKERS) as pool:
+        futures = {pool.submit(ping_host, ip, 1, iface): ip for ip in batch}
+        for future in as_completed(futures):
+            if future.result()[0]:
+                found.append(futures[future])
+    if found:
+        state.cursor = 0
+        state.backoff = 60
+        state.next_scan = now + 60
+    elif state.cursor >= len(hosts):
+        state.cursor = 0
+        state.next_scan = now + state.backoff
+        state.backoff = min(state.backoff * 2, 600)
+    return sorted(found, key=ipaddress.ip_address)
 
 
 def load_previous_ip(state_file: Path) -> str:
@@ -156,57 +198,41 @@ def load_previous_ip(state_file: Path) -> str:
     return ip
 
 
-def choose_device(iface: str, state_file: Path, allow_scan: bool = True) -> dict[str, Any] | None:
-    neighbors = parse_neighbors(iface)
-    previous_ip = load_previous_ip(state_file)
-    neighbor_by_ip = {item["ip"]: item for item in neighbors}
-
-    if previous_ip and previous_ip in neighbor_by_ip:
-        ok, ttl, ping_output = ping_host(previous_ip)
-        if ok:
-            selected = dict(neighbor_by_ip[previous_ip])
-            selected.update({"ttl": ttl, "ping": ping_output})
-            return selected
-
-    scored: list[tuple[int, dict[str, Any]]] = []
-    for item in neighbors:
-        ok, ttl, ping_output = ping_host(item["ip"])
-        if not ok:
-            continue
-        state = item.get("state", "")
-        score = 0
-        if state == "REACHABLE":
-            score += 30
-        elif state in {"DELAY", "PROBE"}:
-            score += 20
-        elif state == "STALE":
-            score += 10
-        if item.get("mac"):
-            score += 5
-        selected = dict(item)
-        selected.update({"ttl": ttl, "ping": ping_output})
-        scored.append((score, selected))
-
-    if scored:
-        scored.sort(key=lambda pair: (-pair[0], ipaddress.ip_address(pair[1]["ip"])))
-        return scored[0][1]
-
-    if not allow_scan:
+def choose_device(iface: str, state_file: Path, allow_scan: bool = True,
+                  discovery: DiscoveryState | None = None) -> dict[str, Any] | None:
+    state = discovery if discovery is not None else DiscoveryState()
+    iface_net = interface_network(iface)
+    gateways = default_gateways(iface)
+    context = (iface, str(iface_net), gateways)
+    if state.context != context:
+        state.reset(context)
+    if iface_net is None:
         return None
-
-    scanned = scan_same_24(iface)
+    previous_ip = load_previous_ip(state_file)
+    neighbors = {item["ip"]: item for item in parse_neighbors(iface)
+                 if ipaddress.ip_address(item["ip"]) in iface_net.network
+                 and item["ip"] != str(iface_net.ip)}
+    # Retest the prior peer even when the kernel has aged out its ARP entry.
+    for ip in (previous_ip, *(gateways or ())):
+        if ip and ipaddress.ip_address(ip) in iface_net.network and ip != str(iface_net.ip):
+            neighbors.setdefault(ip, {"ip": ip, "mac": "", "state": "UNKNOWN"})
+    def rank(item):
+        ip = item["ip"]
+        return (ip in (gateways or ()), not is_raspberry_pi_mac(item.get("mac", "")),
+                ip != previous_ip, item.get("state") != "REACHABLE", ipaddress.ip_address(ip))
+    for item in sorted(neighbors.values(), key=rank)[:NEIGHBOR_BUDGET]:
+        ok, ttl, output = ping_host(item["ip"], iface=iface)
+        if ok:
+            return dict(item, ttl=ttl, ping=output)
+    # A default route or an indeterminate route means no broad discovery.
+    if not allow_scan or gateways is None or gateways:
+        return None
+    scanned = scan_batch(iface, iface_net, state)
     if not scanned:
         return None
-
-    refreshed_neighbors = parse_neighbors(iface)
-    refreshed_by_ip = {item["ip"]: item for item in refreshed_neighbors}
-    selected_ip = previous_ip if previous_ip in scanned else scanned[0]
-    ok, ttl, ping_output = ping_host(selected_ip)
-    if not ok:
-        return None
-    selected = dict(refreshed_by_ip.get(selected_ip, {"ip": selected_ip, "mac": "", "state": "PING"}))
-    selected.update({"ttl": ttl, "ping": ping_output})
-    return selected
+    refreshed = {item["ip"]: item for item in parse_neighbors(iface)}
+    ip = scanned[0]
+    return dict(refreshed.get(ip, {"ip": ip, "mac": "", "state": "PING"}), ttl=None, ping="")
 
 
 def tcp_banner(ip: str, port: int, timeout: float = 1.5) -> str:
@@ -368,7 +394,9 @@ def write_state(state_file: Path, payload: dict[str, Any]) -> None:
     os.replace(temp_file, state_file)
 
 
-def collect(iface: str, lock_file: Path, state_file: Path, interval: int, allow_scan: bool) -> dict[str, Any]:
+def collect(iface: str, lock_file: Path, state_file: Path, interval: int, allow_scan: bool,
+            discovery: DiscoveryState | None = None) -> dict[str, Any]:
+    discovery = discovery if discovery is not None else DiscoveryState()
     record: dict[str, Any] = {
         "time": utc_now().isoformat(),
         "iface": iface,
@@ -376,13 +404,15 @@ def collect(iface: str, lock_file: Path, state_file: Path, interval: int, allow_
     }
 
     if not carrier_is_up(iface):
+        discovery.reset()
         remove_lock(lock_file)
         record.update({"status": "eth0_down"})
         write_state(state_file, record)
         return record
 
-    device = choose_device(iface, state_file, allow_scan=allow_scan)
+    device = choose_device(iface, state_file, allow_scan=allow_scan, discovery=discovery)
     if device is None:
+        discovery.identity_key = None
         remove_lock(lock_file)
         record.update({"status": "no_device"})
         write_state(state_file, record)
@@ -391,9 +421,18 @@ def collect(iface: str, lock_file: Path, state_file: Path, interval: int, allow_
     ip = device["ip"]
     mac = device.get("mac", "")
     ttl = device.get("ttl")
-    ssh = tcp_banner(ip, 22)
-    ports = [port for port in (22, 80, 443, 8000, 8888) if tcp_open(ip, port)]
-    gateway = fetch_node_info(ip)
+    key = (ip, mac)
+    now = time.monotonic()
+    if discovery.identity_key != key or now >= discovery.identity_until:
+        ssh = tcp_banner(ip, 22)
+        ports = [port for port in (22, 80, 443, 8000, 8888) if tcp_open(ip, port)]
+        gateway = fetch_node_info(ip)
+        discovery.identity = {"ssh": ssh, "ports": ports, "gateway": gateway}
+        discovery.identity_key = key
+        discovery.identity_until = time.monotonic() + IDENTITY_TTL
+    ssh = discovery.identity["ssh"]
+    ports = discovery.identity["ports"]
+    gateway = discovery.identity["gateway"]
     os_word = guess_os(mac, ssh, ttl)
     role = str(gateway.get("role") or "NONODE")
     line1 = ip[:LCD_WIDTH]
@@ -438,9 +477,10 @@ def main() -> int:
     interval = max(5, int(args.interval))
     allow_scan = not args.no_scan
 
+    discovery = DiscoveryState()
     while True:
         try:
-            record = collect(args.iface, args.lock_file, args.state_file, interval, allow_scan)
+            record = collect(args.iface, args.lock_file, args.state_file, interval, allow_scan, discovery)
             print(json.dumps(record, sort_keys=True), flush=True)
         except Exception as exc:
             print(f"eth0 node lcd monitor failed: {exc}", file=sys.stderr, flush=True)
