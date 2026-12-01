@@ -235,7 +235,7 @@ def read_notices(lock_dirs, *, now=None, excluded=(), include_generation=False):
                 info = path.lstat()
                 if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES or info.st_size < 1:
                     continue
-                raw, generation = read_text_generation(path, max_bytes=MAX_BYTES)
+                raw, generation = read_text_generation(path, max_bytes=MAX_BYTES, nofollow=True)
                 if generation in excluded:
                     continue
                 record = json.loads(raw)
