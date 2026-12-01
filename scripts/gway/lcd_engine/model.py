@@ -1,6 +1,6 @@
 """LCD frames and channel state independent of the host or I2C transport."""
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
@@ -12,7 +12,7 @@ class Payload:
     label: str
     expires_at: datetime | None = None
     source: Path | None = None
-    generation: str | None = None
+    generation: str | None = field(default=None, compare=False)
 
     @property
     def has_text(self) -> bool:
@@ -24,7 +24,7 @@ class EventPayload:
     lines: tuple[str, ...]
     expires_at: datetime
     source: Path
-    generation: str | None = None
+    generation: str | None = field(default=None, compare=False)
 
 
 @dataclass
