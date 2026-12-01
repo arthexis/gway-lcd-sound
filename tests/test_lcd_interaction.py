@@ -27,6 +27,8 @@ def test_cancel_fires_before_release_without_long():
     state = Interaction()
     token = state.acquire(0)
     state.press(1, "modal")
+    assert state.deadline == 1.8
+    assert state.advance(1.8) is None
     assert state.deadline == 5
     assert state.advance(4.99) is None
     assert state.advance(5) == Decision("cancel", token=token)
@@ -84,3 +86,43 @@ def test_duplicate_edges_do_not_restart_press():
     state.press(.5, "stats")
     assert state.release(1, "stats") == Decision("long", "stats")
     assert state.release(2, "stats") is None
+
+
+def test_three_feedback_pulses_while_held():
+    state = Interaction()
+    token = state.acquire(0)
+    state.press(1, "modal")
+    assert state.take_feedback() == ("pressed",)
+    state.press(1.1, "modal")
+    assert state.take_feedback() == ()
+    assert state.advance(1.79) is None
+    assert state.take_feedback() == ()
+    assert state.advance(1.8) is None
+    assert state.take_feedback() == ("long-armed",)
+    assert state.advance(3) is None
+    assert state.take_feedback() == ()
+    assert state.advance(5) == Decision("cancel", token=token)
+    assert state.take_feedback() == ("cancel-threshold",)
+    assert state.release(6, "clock") is None
+    assert state.take_feedback() == ()
+
+
+def test_short_and_long_feedback_without_cancel():
+    state = Interaction()
+    state.press(0, "clock")
+    assert state.release(.2, "clock") == Decision("short", "clock")
+    assert state.take_feedback() == ("pressed",)
+    state.press(1, "clock")
+    assert state.advance(1.8) is None
+    assert state.take_feedback() == ("pressed", "long-armed")
+    assert state.release(2, "clock") == Decision("long", "clock")
+    assert state.take_feedback() == ()
+
+
+def test_delayed_timer_still_classifies_cancel_once():
+    state = Interaction()
+    state.press(0, "clock")
+    assert state.release(4, "clock") is None
+    assert state.take_feedback() == ("pressed", "long-armed", "cancel-threshold")
+    assert state.advance(5) is None
+    assert state.take_feedback() == ()
