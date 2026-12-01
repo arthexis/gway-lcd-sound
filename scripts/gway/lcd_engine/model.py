@@ -13,6 +13,7 @@ class Payload:
     expires_at: datetime | None = None
     source: Path | None = None
     generation: str | None = field(default=None, compare=False)
+    rotation_key: str | None = field(default=None, compare=False)
 
     @property
     def has_text(self) -> bool:
