@@ -73,6 +73,16 @@ NOISE_ALARM_SUPPRESS_SECONDS = float(
 )
 
 PATTERNS = {
+    "button": (
+        (180, 0.055, 0.0),
+    ),
+    "button-long": (
+        (180, 0.120, 0.0),
+    ),
+    "button-cancel": (
+        (180, 0.035, 0.015),
+        (180, 0.035, 0.0),
+    ),
     "ok": (
         (1047, 0.075, 0.0),
     ),
@@ -122,6 +132,9 @@ PATTERNS = {
 }
 
 DESCRIPTIONS = {
+    "button": "short low button thump",
+    "button-long": "extended low button thump",
+    "button-cancel": "quick low double tap",
     "ok": "single high chirp",
     "notice": "two even mid chirps",
     "email": "quick rising mail triad",
