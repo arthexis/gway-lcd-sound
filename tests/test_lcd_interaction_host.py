@@ -245,3 +245,30 @@ def test_generated_system_info_supports_contextual_pages(tmp_path):
     payload = load_rotation_script([tmp_path], now=now)[0]
     assert payload.rotation_key is None
     assert not runner.interaction_screen(payload, "normal").pages
+
+
+def test_agentops_base_and_voice_stop_gestures(host):
+    from lcd_engine.agentops import START, STOP
+    broker, clock, connect = host
+    observer = connect()
+    base = Screen("normal:agentops", ("AGENT OPS 0/3", "Hold for voice"), "normal", action=START)
+    broker.confirm(base)
+    move(broker, clock, observer, 1., True)
+    move(broker, clock, observer, 2., False)
+    assert broker.take_base_actions() == (START,)
+    broker.confirm(base)
+    move(broker, clock, observer, 3., True)
+    move(broker, clock, observer, 7.)
+    move(broker, clock, observer, 8., False)
+    assert broker.take_base_actions() == ()
+    voice = Screen("voice:on", ("CODEX VOICE ON", ""), "voice", False, action=STOP)
+    broker.confirm(voice)
+    move(broker, clock, observer, 9., True)
+    move(broker, clock, observer, 13.)
+    assert broker.take_base_actions() == (STOP,)
+    move(broker, clock, observer, 14., False)
+    assert broker.take_base_actions() == ()
+    broker.confirm(voice)
+    move(broker, clock, observer, 15., True)
+    move(broker, clock, observer, 16., False)
+    assert broker.take_base_actions() == (STOP,)

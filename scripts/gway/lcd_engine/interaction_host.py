@@ -24,6 +24,7 @@ import time
 from secrets import token_urlsafe
 
 from .interaction import Interaction
+from .agentops import START, STOP
 
 VERSION = 1
 MAX_PACKET = 16384
@@ -196,6 +197,7 @@ class Broker:
         self.modal_pages = ()
         self.modal_page = 0
         self.shorts = deque(maxlen=16)
+        self.base_actions = deque(maxlen=4)
         self.last_gesture = None
         self.last_feedback = None
         self.press_count = 0
@@ -324,6 +326,12 @@ class Broker:
             self.shorts.clear()
             return result
 
+    def take_base_actions(self):
+        with self.lock:
+            result = tuple(self.base_actions)
+            self.base_actions.clear()
+            return result
+
     def _prune(self, now):
         expired = [key for key, msg in self.messages.items() if msg.expires <= now]
         for key in expired:
@@ -419,6 +427,17 @@ class Broker:
                 msg.screen.key == screen.key and msg.expires > now
                 for msg in self.messages.values()):
             return
+        if (decision.kind == "long" and
+                ((screen.kind == "normal" and screen.action == START) or
+                 (screen.kind == "voice" and screen.action == STOP))) or (
+                decision.kind == "cancel-base" and screen.kind == "voice"
+                and screen.action == STOP):
+            if screen.action not in self.base_actions:
+                self.base_actions.append(screen.action)
+            self.confirmed = None
+            return
+        if decision.kind == "cancel-base":
+            return
         if decision.kind == "short":
             if not screen.dismissible:
                 return
@@ -508,7 +527,9 @@ class Broker:
                     self.ignore_until_release = False
                 continue
             key = self.confirmed.key if self.confirmed else None
-            decision = self.state.press(at, key) if pressed else self.state.release(at, key)
+            decision = (self.state.press(at, key, cancel_base=bool(
+                self.confirmed and self.confirmed.kind == "voice" and
+                self.confirmed.action == STOP)) if pressed else self.state.release(at, key))
             self._decision(decision, at)
             self._feedback(at)
             self.redraw.set()

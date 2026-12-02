@@ -47,7 +47,7 @@ not remote events or authentication evidence. The default is disabled.
 | --- | --- | --- |
 | Short (under 800 ms), on release | Dismiss the confirmed notification generation or advance rotation | Deliver short to owner |
 | Long (800 ms to under 4000 ms), on release | Invoke confirmed registered action if any | Deliver long to owner |
-| Hold 4000 ms | No action | Cancel immediately, consume release |
+| Hold 4000 ms | No action, except stop on confirmed voice ON | Cancel immediately, consume release |
 
 Input freezes the confirmed normal frame for at most the hold threshold
 or the live five-second invocation window. A replacement/expired action
@@ -69,10 +69,45 @@ The three cues use the release-owned local sound engine, not a legacy
 and button-cancel (two 35 ms pulses at 180 Hz, 15 ms silence between).
 Play once at debounced press, 800 ms arming and 4000 ms cancellation,
 respectively, not on release. Arming is feedback only. A very long hold
-outside modal still gives threshold feedback but no contextual action.
+outside modal still gives threshold feedback and no contextual action except
+stop on the confirmed voice ON overlay.
 No periodic GPIO reads, repeated idle subprocesses, automatic cue repeat or
 cooldown suppression. Cues are asynchronous, bounded and opportunistic:
 if audio is busy or a cue is stale, it can be dropped. Mute remains honored.
+
+## AgentOps base screen
+
+When the local managed AgentOps executable exists at `~/.local/bin/agent`,
+the runner adds one AgentOps frame to its normal rotation, including generated
+system-info scripts. The first row shows local active count/capacity; the
+second rotates admission, available slots, 5-hour/week remaining budget and
+known issue/phase information. Unknown/stale values are explicitly marked;
+there are no inferred distributed counts or progress percentages. Status uses
+the existing read-only JSON CLI in a background worker (8-second command
+timeout, at most one refresh per minute, 120-second local cache validity).
+Budget observations older than 15 minutes or past reset display as unknown.
+
+A short press advances this frame. A long release invokes the fixed local
+`agent voice start` command, only with a fresh positive admission observation
+and an active existing `codex-voice-monitor.service`. A long release or a
+four-second hold on the confirmed ON overlay invokes the fixed
+`agent voice stop` command. The hold consumes release; on the base frame it
+cancels activation instead. No command is run at the 800 ms arming threshold.
+An in-flight command is serialized, and stop can be queued behind start.
+These are local built-in actions, not registry-supplied commands or a modal.
+
+The existing monitor and `lcd-codex-voice.json` remain authoritative for the
+ON/OFF overlay, monotonic 80-column/80-second bar and timeout. No capture
+starts on boot, no new service is required, and an inactive monitor prevents
+voice activation. Existing notification producers and their priorities are
+unchanged; additional queued/suspended/background progress or attention
+signals require authoritative producer telemetry rather than inferred events.
+
+Field acceptance (separate authorization): verify the existing monitor is
+running, button wiring and LCD service healthy, confirm one AgentOps frame per
+cycle, exercise short/long/cancel, verify the real ON/OFF bar and microphone
+release at timeout, check existing urgent/undervoltage priority and return to
+rotation. Preserve the persistent voice session and existing operator config.
 
 ## Authorization
 

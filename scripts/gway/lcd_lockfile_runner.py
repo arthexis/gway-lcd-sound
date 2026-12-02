@@ -32,6 +32,7 @@ from lcd_engine.reports import current_payload as reports_payload
 from lcd_engine.notifications import current_payload as notice_payload
 from lcd_engine.undervoltage import Incident, read_active, display_time
 from lcd_engine.voice import read_voice
+from lcd_engine.agentops import AgentConsole, START as VOICE_START, STOP as VOICE_STOP
 from lcd_engine.lockfiles import (
     CHANNEL_FILES, KNOWN_CHANNELS, EVENT_PREFIX, EVENT_GLOB, RUNNER_LOCK,
     CHANNEL_ORDER_FILE, ROTATION_SCRIPT_FILE, TIMINGS_FILE,
@@ -200,6 +201,7 @@ class Runner:
         self.interactive: Broker | None = None
         self.dismissed = deque(maxlen=256)
         self.reports_offset = 0
+        self.agent_console = AgentConsole()
 
     def setup(self) -> None:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -296,6 +298,8 @@ class Runner:
             old_index = self.channels.get(channel, ChannelState([])).index
             states[channel] = ChannelState(payloads=payloads, index=old_index)
         script_payloads = load_rotation_script(self.lock_dirs, now=now)
+        if script_payloads and self.agent_console.available():
+            script_payloads.append(Payload("AGENT OPS", "Status unknown", "agentops"))
         states["script"] = ChannelState(
             payloads=script_payloads,
             index=self.channels.get("script", ChannelState([])).index,
@@ -303,6 +307,8 @@ class Runner:
         self.channels = states
 
     def channel_available(self, label: str) -> bool:
+        if label == "agentops":
+            return self.agent_console.available()
         if label in {"low", "stats", "clock"}:
             return True
         return bool(self.channels.get(label) and self.channels[label].payloads)
@@ -312,6 +318,8 @@ class Runner:
         if configured:
             order = tuple(label for label in configured if self.channel_available(label))
             self.order = order or ("clock",)
+            if self.agent_console.available() and "script" not in self.order:
+                self.order = (*self.order, "agentops")
             self.order_index %= len(self.order)
             return
 
@@ -326,6 +334,8 @@ class Runner:
             normal = (*normal[:-1], "github", normal[-1])
         if self.channel_available("usb"):
             normal = (*normal[:-1], "usb", normal[-1])
+        if self.agent_console.available() and "script" not in normal:
+            normal = (*normal, "agentops")
         if self.channel_available("summary"):
             interleaved: list[str] = []
             for label in normal:
@@ -339,6 +349,8 @@ class Runner:
         label = self.order[self.order_index]
         state = self.channels.get(label)
         payload = state.next() if state else None
+        if label == "agentops" or (payload and payload.label == "agentops"):
+            return self.agent_console.payload()
         if payload and payload.has_text:
             return payload
         if label in {"low", "uptime"}:
@@ -563,6 +575,9 @@ class Runner:
         if source in ("warning", "voice"):
             return Screen(source, lines, source, False)
         if source == "normal":
+            if payload.label == "agentops":
+                return Screen("normal:agentops", lines, "normal",
+                              action=VOICE_START if self.agent_console.available() else None)
             # Built-in read-only pages. No additional child processes.
             pages = ()
             if payload.label == "clock":
@@ -621,6 +636,8 @@ class Runner:
                     broker.close()
                     self.interactive = broker = None
                 if broker:
+                    for action in broker.take_base_actions():
+                        self.agent_console.request(action, self.lock_dirs)
                     for screen in broker.take_shorts():
                         if screen.kind == "normal":
                             if normal_payload is not None and self.order:
@@ -690,7 +707,9 @@ class Runner:
                 voice = read_voice(self.lock_dirs, monotonic)
                 if voice and not warning and not urgent and not app_urgent:
                     line1 = "CODEX VOICE ON" if voice.mode == "on" else "CODEX VOICE OFF"
-                    screen = Screen("voice", (line1, ""), "voice", False) if broker else None
+                    screen = (Screen("voice:" + voice.mode, (line1, ""), "voice", False,
+                                     action=VOICE_STOP if voice.mode == "on" and
+                                     self.agent_console.available() else None) if broker else None)
                     self.render_interactive(screen, line1, "", "voice", source="voice",
                                             origin=str(voice.source),
                                             voice_dots=voice.dots if voice.mode == "on" else None)

@@ -1,0 +1,107 @@
+"""Hardware-free AgentOps base screen and voice bridge contracts."""
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+import json
+import subprocess
+import sys
+import threading
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/gway"))
+from lcd_engine.agentops import AgentConsole, frame, START, STOP
+from lcd_engine.model import Payload
+from lcd_lockfile_runner import Runner
+
+NOW = datetime(2026, 12, 2, tzinfo=timezone.utc)
+
+
+def data(count=0, available=True):
+    return {"admission": {"active_count": count, "capacity": 3, "available": available,
+                          "active_issue": None, "reservations": []},
+            "budget": {"five_hour": {"available": True, "remaining_percent": 0,
+                                      "observed_at": NOW.isoformat(),
+                                      "resets_at": (NOW+timedelta(hours=1)).isoformat()},
+                       "weekly": {"available": False}}}
+
+
+def test_idle_full_unknown_and_stale_budget():
+    assert frame(None).line2 == "Status unknown"
+    assert frame({"admission": None}).line2 == "Status unknown"
+    assert frame(data(), 0).line1 == "AGENT OPS 0/3"
+    assert frame(data(), 0).line2 == "Hold for voice"
+    assert frame(data(), 2, now=NOW).line2 == "5H:0% W:?"
+    assert frame(data(), 2, now=NOW+timedelta(minutes=16)).line2 == "5H:? W:?"
+    assert frame(data(3, False), 1).line2 == "Capacity full"
+    assert frame(data(1, False)).line2 == "Admission busy"
+
+
+def test_status_cache_is_bounded_and_nonblocking(tmp_path):
+    gate = threading.Event()
+    entered = threading.Event()
+    calls = []
+    clock = [0.]
+
+    def run(args, **kwargs):
+        calls.append(args)
+        entered.set()
+        assert gate.wait(2)
+        return SimpleNamespace(stdout=json.dumps({"status": "ok", "data": data()}))
+
+    class Console(AgentConsole):
+        done = threading.Event()
+        def _refresh(self):
+            super()._refresh()
+            self.done.set()
+
+    c = Console(tmp_path/"agent", clock=lambda: clock[0], run=run)
+    assert c.payload().line2 == "Status unknown"
+    assert entered.wait(1)
+    assert c.payload().line2 == "Status unknown"
+    gate.set()
+    assert c.done.wait(2)
+    assert c.payload().line1 == "AGENT OPS 0/3"
+    assert len(calls) == 1
+    clock[0] = 121
+    assert c.payload().line2 == "Status unknown"
+
+
+def test_voice_never_starts_without_monitor_or_admission(tmp_path):
+    calls = []
+    def inactive(args, **kwargs):
+        calls.append(args)
+        raise subprocess.CalledProcessError(3, args)
+    c = AgentConsole(tmp_path/"agent", run=inactive)
+    c._voice(START, [tmp_path])
+    assert c.feedback == "Monitor inactive"
+    assert len(calls) == 1
+    c.run = lambda args, **kwargs: calls.append(args)
+    c._voice(START, [tmp_path])
+    assert c.feedback == "Admission busy"
+    assert len(calls) == 2
+
+
+def test_fixed_voice_commands_and_existing_overlay(tmp_path):
+    calls = []
+    c = AgentConsole(tmp_path/"agent", clock=lambda: 1., run=lambda args, **kw: calls.append(args))
+    c.data = data()
+    c.updated = 0.
+    c._voice(START, [tmp_path])
+    assert calls[-1] == [str(tmp_path/"agent"), "voice", "start"]
+    (tmp_path/"lcd-codex-voice.json").write_text(json.dumps(
+        {"mode":"on","started_monotonic":0,"expires_monotonic":81}))
+    c._voice(START, [tmp_path])
+    assert calls[-1][0] == "systemctl"
+    c._voice(STOP, [tmp_path])
+    assert calls[-1] == [str(tmp_path/"agent"), "voice", "stop"]
+
+
+def test_runner_adds_one_frame_and_preserves_short_action(tmp_path):
+    r = Runner(SimpleNamespace(lock_dir=[tmp_path]))
+    r.agent_console = SimpleNamespace(available=lambda: True,
+                                      payload=lambda: Payload("AGENT OPS 0/3","Hold for voice","agentops"))
+    r.load_channels(NOW)
+    r.configure_order()
+    assert r.order.count("agentops") == 1
+    r.order_index = r.order.index("agentops")
+    screen = r.interaction_screen(r.current_payload(NOW), "normal")
+    assert screen.action == START and screen.dismissible and screen.kind == "normal"
