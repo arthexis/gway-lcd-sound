@@ -29,3 +29,14 @@ Observed absolute-path consumers:
 - `gway-jabra-rolling-recorder`: `DEFAULT_NOISE_SOUND_COMMAND=/usr/local/libexec/gway-home-tools/sound.sh`, configurable via `JABRA_ROLLING_NOISE_SOUND_COMMAND`.
 
 The opt-in adoption only changes the user symlink and does **not** redirect these absolute-path consumers. Their existing command implementation stays in place, preserving call-path compatibility. Both old and new sound implementations check the same GPIO runtime mute marker, but their complete behavior has not been field-tested together. Migrating these producers to the new executable is out of scope and requires separate approval. No host files were modified.
+
+## Aeon MUD notifications
+
+The factory `aeon-mud` source motif is a descending F5–B-flat4–F4 call (698.46, 466.16, 349.23 Hz), with a long–short–medium rhythm. Its 485 ms duration and descending contour distinguish it from the ascending and arch-shaped factory source motifs. The source event `watch` defaults to `notice` and uses the normal 45-second source-motif context cooldown. Existing operator overrides are preserved on upgrade.
+
+```sh
+gway-lcd-sound sound play --event watch --source aeon-mud
+gway-lcd-sound sound play notice --motif aeon-mud --dry-run
+```
+
+Aeon MUD watch rules can select the motif explicitly with `//watch PATTERN --sound aeon-mud.notice` (or `aeon-mud.attention`, etc.). Existing unqualified sound choices and silent rules are unchanged.

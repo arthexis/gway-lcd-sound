@@ -456,6 +456,7 @@ DEFAULT_EVENTS = (
     ("codex", "SubagentStop", "notice"),
     ("codex", "Stop", "ok"),
     ("codex", "Interrupt", "warning"),
+    ("aeon-mud", "watch", "notice"),
     ("mcp", "tool-started", "busy"),
     ("mcp", "tool-finished", "ok"),
     ("gway-remote", "deploy-started", "busy"),
@@ -551,6 +552,7 @@ def event_database(path=DEFAULT_EVENT_DB):
         (
             ("codex", json.dumps([[659, 0.18, 0.09], [988, 0.28, 0.0]]), 45),
             ("mcp", json.dumps([[523, 0.055, 0.025], [659, 0.055, 0.025], [494, 0.10, 0.0]]), 20),
+            ("aeon-mud", json.dumps([[698.46, 0.17, 0.07], [466.16, 0.065, 0.04], [349.23, 0.14, 0.0]]), 45),
             ("gway-monitor", json.dumps([[330, 0.16, 0.07], [494, 0.11, 0.04], [659, 0.08, 0.0]]), 45),
             ("ssh", json.dumps([[440, 0.08, 0.05], [659, 0.12, 0.0]]), 60),
             ("gway-remote", json.dumps([[392, 0.08, 0.05], [784, 0.08, 0.06], [587, 0.24, 0.0]]), 45),
