@@ -40,6 +40,7 @@ class Interaction:
         self._owner: str | None = None
         self._consumed = False
         self._long_armed = False
+        self._cancel_base = False
         self._feedback: deque[str] = deque(maxlen=3)
 
     def take_feedback(self) -> tuple[str, ...]:
@@ -95,16 +96,19 @@ class Interaction:
             self._consumed = True
             if self.modal and self.modal.token == self._owner:
                 return self.close(self._owner, reason="cancel")
+            if self._cancel_base and self._screen is not None:
+                return Decision("cancel-base", screen_id=self._screen)
         if self.modal and now >= self.modal.idle_until:
             return self.close(self.modal.token, reason="timeout")
         return None
 
-    def press(self, now: float, screen_id: str | None) -> Decision | None:
+    def press(self, now: float, screen_id: str | None, *, cancel_base=False) -> Decision | None:
         """Accept a debounced falling edge and capture the confirmed frame."""
         decision = self.advance(now)
         if self._pressed_at is None:
             self._pressed_at = now
             self._screen = screen_id
+            self._cancel_base = cancel_base and self.modal is None
             self._owner = self.modal.token if self.modal else None
             self._consumed = False
             self._long_armed = False

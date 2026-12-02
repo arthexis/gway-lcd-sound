@@ -1,0 +1,169 @@
+"""Local, bounded AgentOps display and fixed voice commands; no GPIO ownership."""
+from __future__ import annotations
+
+import json
+import subprocess
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .model import Payload
+from .voice import read_voice
+
+AGENT = Path.home() / ".local/bin/agent"
+START = "base.agentops.voice.start"
+STOP = "base.agentops.voice.stop"
+
+
+def budget_percent(window, now):
+    try:
+        value = window["remaining_percent"]
+        observed = datetime.fromisoformat(window["observed_at"])
+        reset = datetime.fromisoformat(window["resets_at"])
+        if (window["available"] is True and type(value) in (int, float)
+                and 0 <= value <= 100 and 0 <= (now-observed).total_seconds() <= 900
+                and now < reset):
+            return f"{int(value)}%"
+    except (KeyError, ValueError, TypeError):
+        pass
+    return "?"
+
+
+def frame(data, index=0, *, now=None, feedback=None):
+    now = now or datetime.now(timezone.utc)
+    admission = data.get("admission", {}) if isinstance(data, dict) else {}
+    if not isinstance(admission, dict):
+        admission = {}
+    count, capacity = admission.get("active_count"), admission.get("capacity")
+    if type(count) is not int or type(capacity) is not int or not 0 <= count <= capacity <= 999:
+        return Payload("AGENT OPS", feedback or "Status unknown", "agentops")
+    rows = ["Hold for voice"] if admission.get("available") is True else ["Admission busy"]
+    if count >= capacity:
+        rows.append("Capacity full")
+    else:
+        rows.append(f"{capacity-count} slots free")
+    budget = data.get("budget", {})
+    if not isinstance(budget, dict):
+        budget = {}
+    rows.append("5H:"+budget_percent(budget.get("five_hour", {}), now)
+                +" W:"+budget_percent(budget.get("weekly", {}), now))
+    reservations = admission.get("reservations")
+    if isinstance(reservations, list):
+        for reservation in reservations[:min(count, 3)]:
+            if not isinstance(reservation, dict):
+                continue
+            issue = reservation.get("issue")
+            if isinstance(issue, str) and "/" in issue:
+                rows.append(issue.split("/", 1)[1][:16])
+            phase = reservation.get("progress")
+            if isinstance(phase, dict) and phase.get("freshness") == "fresh":
+                label = {"executing": "Agent executing", "provisioning": "Agent preparing",
+                         "delivering": "Agent reporting"}.get(phase.get("phase"))
+                if label:
+                    rows.append(label)
+    elif isinstance(admission.get("active_issue"), str):
+        rows.append(admission["active_issue"].split("/")[-1][:16])
+    return Payload(f"AGENT OPS {count}/{capacity}"[:16],
+                   feedback or rows[index % len(rows)], "agentops")
+
+
+class AgentConsole:
+    def __init__(self, executable=AGENT, *, clock=time.monotonic, run=subprocess.run):
+        self.executable, self.clock, self.run = executable, clock, run
+        self.lock = threading.Lock()
+        self.data = None
+        self.updated = float("-inf")
+        self.next_refresh = float("-inf")
+        self.refreshing = False
+        self.index = 0
+        self.working = False
+        self.stop_pending = False
+        self.feedback = None
+        self.feedback_until = 0.
+
+    def available(self):
+        return self.executable.is_file()
+
+    def _command(self, args, timeout):
+        return self.run(args, capture_output=True, text=True, timeout=timeout,
+                        stdin=subprocess.DEVNULL, check=True)
+
+    def _refresh(self):
+        try:
+            doc = json.loads(self._command([str(self.executable), "status", "--json"], 8).stdout)
+            data = doc["data"] if doc["status"] == "ok" else None
+            if not isinstance(data, dict):
+                data = None
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            data = None
+        with self.lock:
+            self.data, self.updated = data, self.clock()
+            self.refreshing = False
+
+    def payload(self):
+        with self.lock:
+            now = self.clock()
+            if now >= self.next_refresh and not self.refreshing:
+                self.next_refresh = now + 60
+                self.refreshing = True
+                threading.Thread(target=self._refresh, daemon=True).start()
+            data = self.data if now-self.updated <= 120 else None
+            message = self.feedback if now < self.feedback_until else None
+            if self.working:
+                message = "Voice switching"
+            result = frame(data, self.index, feedback=message)
+            self.index += 1
+            return result
+
+    def request(self, action, lock_dirs):
+        """One worker; explicit stop can follow an in-flight start."""
+        if action not in (START, STOP):
+            return
+        with self.lock:
+            if self.working:
+                if action == STOP:
+                    self.stop_pending = True
+                return
+            self.working = True
+            threading.Thread(target=self._voice, args=(action, lock_dirs), daemon=True).start()
+
+    def _voice(self, action, lock_dirs):
+        while True:
+            feedback = None
+            try:
+                if action == START:
+                    # The existing monitor owns the 80s capture limit.
+                    try:
+                        self._command(["systemctl", "--user", "is-active",
+                                       "codex-voice-monitor.service"], 3)
+                    except (OSError, subprocess.SubprocessError):
+                        feedback = "Monitor inactive"
+                        raise RuntimeError("monitor inactive")
+                    observed = read_voice(lock_dirs, self.clock())
+                    if observed and observed.mode == "on":
+                        feedback = "Voice active"
+                    else:
+                        with self.lock:
+                            admission = (self.data or {}).get("admission", {})
+                            available = (self.clock()-self.updated <= 120 and
+                                         isinstance(admission, dict) and
+                                         admission.get("available") is True)
+                        if not available:
+                            feedback = "Admission busy"
+                        else:
+                            self._command([str(self.executable), "voice", "start"], 90)
+                            feedback = "Voice started"
+                else:
+                    self._command([str(self.executable), "voice", "stop"], 40)
+                    feedback = "Voice stopped"
+            except (OSError, subprocess.SubprocessError, RuntimeError):
+                feedback = feedback or ("Voice unavailable" if action == START else "Voice stop error")
+            with self.lock:
+                self.feedback, self.feedback_until = feedback[:16], self.clock()+30
+                if self.stop_pending:
+                    self.stop_pending = False
+                    action = STOP
+                else:
+                    self.working = False
+                    return
