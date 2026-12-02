@@ -43,6 +43,30 @@ class EventSoundTests(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout)["sound"], "notice")
         self.assertIn("gway-monitor", json.loads(self.call("--list-motifs").stdout))
 
+    def test_aeon_mud_descending_motif_and_watch_mapping(self):
+        result = self.call("--event", "watch", "--source", "aeon-mud", "--resolve")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["sound"], "notice")
+        with sqlite3.connect(self.db) as db:
+            motifs = {name: json.loads(notes) for name, notes in db.execute("SELECT source, notes FROM motifs")}
+            notes = motifs["aeon-mud"]
+            self.assertEqual(notes, [[698.46, 0.17, 0.07], [466.16, 0.065, 0.04], [349.23, 0.14, 0.0]])
+            self.assertTrue(all(a[0] > b[0] for a, b in zip(notes, notes[1:])))
+            self.assertLess(sum(n[1] + n[2] for n in notes), 0.5)
+            self.assertFalse(any(len(other) == 3 and all(a[0] > b[0] for a, b in zip(other, other[1:]))
+                                 for name, other in motifs.items() if name != "aeon-mud"))
+        preview = self.call("notice", "--motif", "aeon-mud", "--dry-run")
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertIn("698.46Hz/170ms", preview.stdout)
+        self.assertIn("notice:", preview.stdout)
+        with sqlite3.connect(self.db) as db:
+            db.execute("UPDATE motifs SET notes=? WHERE source='aeon-mud'", (json.dumps([[440, 0.1, 0]]),))
+            db.execute("UPDATE events SET sound='attention' WHERE source='aeon-mud' AND event='watch'")
+        result = self.call("--event", "watch", "--source", "aeon-mud", "--resolve")
+        self.assertEqual(json.loads(result.stdout)["sound"], "attention")
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(json.loads(db.execute("SELECT notes FROM motifs WHERE source='aeon-mud'").fetchone()[0]), [[440, 0.1, 0]])
+
     def test_source_override_global_fallback_and_alias(self):
         self.call("--event", "Stop", "--source", "codex", "--resolve")
         with sqlite3.connect(self.db) as db:
