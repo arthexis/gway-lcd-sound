@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/gway"))
 import lcd_operator_requests as m
@@ -99,6 +99,16 @@ class LCDOperatorRequestTests(unittest.TestCase):
         m.modal(broker, "config", event, {RID: row}, client=client)
         client.assert_not_called()
         broker.operation.assert_any_call("release", token="opaque")
+
+    def test_default_reuses_existing_feed_identity(self):
+        with tempfile.TemporaryDirectory() as temp:
+            missing = Path(temp) / "operator-responder.json"
+            with patch.object(m, "CONFIG", missing), patch.object(m.subprocess, "run") as run:
+                run.return_value = Mock(returncode=0, stdout=b'{"items":[]}')
+                self.assertEqual(m.call(missing, "pending"), {"items": []})
+                self.assertEqual(run.call_args.args[0], [m.REMOTE, "request", "--local-reply", "pending"])
+                with self.assertRaises(FileNotFoundError):
+                    m.call(Path(temp) / "other.json", "pending")
 
     def test_config_requires_private_responder_role(self):
         with tempfile.TemporaryDirectory() as temp:

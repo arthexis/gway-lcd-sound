@@ -1,9 +1,8 @@
 """Opt-in local operator-request notifier and single-choice LCD modal.
 
 The existing LCD broker owns all GPIO and display writes. The GWay Remote
-CLI owns HTTPS authentication and authoritative answer validation. Physical
-presence is not authentication: only provision responder access on a trusted
-operator console, never on an unattended producer node.
+CLI owns HTTPS authentication and authoritative answer validation. The ordinary Feed identity can be used for its own questions when explicitly
+allowed by Watchtower policy. Replies are guidance, not security approvals.
 """
 from __future__ import annotations
 
@@ -48,8 +47,13 @@ def private_config(path):
 
 
 def call(config, *args):
-    path = private_config(config)
-    result = subprocess.run([REMOTE, "request", "--config", str(path), *args],
+    path = Path(config)
+    if path == CONFIG and not path.exists() and not path.is_symlink():
+        # Reuse existing Feed producer; Watchtower limits local replies to its own requests.
+        options = ["--local-reply"]
+    else:
+        options = ["--config", str(private_config(path))]
+    result = subprocess.run([REMOTE, "request", *options, *args],
                             stdin=subprocess.DEVNULL, capture_output=True,
                             timeout=15, check=False)
     if result.returncode or len(result.stdout) > 1024 * 1024:
@@ -297,7 +301,9 @@ def poll(broker, config, previous, *, allow_answer=False, client=call, play=cue)
 
 
 def serve(config, allow_answer):
-    private_config(config)
+    path = Path(config)
+    if path != CONFIG or path.exists() or path.is_symlink():
+        private_config(path)
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as conn:
         conn.settimeout(3)
         conn.connect(str(socket_path()))
