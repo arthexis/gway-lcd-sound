@@ -38,6 +38,16 @@ request it continues without an automatic time limit: Codex does not expose
 all client-side dismissal or skip actions to hooks, so skipping or dismissing a
 question can leave it sounding. An ordinary submitted message stops outstanding
 reminders for that session, matching the TUI's handling of pending questions.
+When an entire asynchronous question call becomes irrelevant without a reply,
+the assistant can stop only that call's alert using its tool-use ID:
+
+```sh
+python3 ~/.local/share/gway-lcd-sound/current/scripts/gway/question_attention.py dismiss-async --call-id CALL_ID
+```
+
+This records a hashed dismissal even if the background start hook has not yet
+begun. Use it only when every question in the call is obsolete; it does not
+submit an answer or withdraw the question in the client.
 Some clients may not send the structured envelope or run the prompt hook. Marker files
 contain only hashed identifiers and question indexes, never question or answer
 text, and may be removed after the corresponding turn.

@@ -22,6 +22,15 @@ def async_directory(state_dir: Path, session: str, call: str) -> Path:
     return state_dir / key(session) / "async" / key(call)
 
 
+def dismiss_async(state_dir: Path, call: str) -> None:
+    """Dismiss one obsolete question, including a start hook scheduled later."""
+    if not isinstance(call, str) or not call:
+        raise ValueError("missing tool-use ID")
+    directory = state_dir / "dismissed"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (directory / key(call)).touch(mode=0o600, exist_ok=True)
+
+
 def async_reply_ids(prompt: object) -> list[tuple[str, int | None]]:
     """Read only reply identifiers from Codex's question-reply envelope."""
     if not isinstance(prompt, str):
@@ -101,6 +110,7 @@ def run_async(action: str, state_dir: Path, data: dict, *, interval: float = 2.0
     deadline = None if max_duration is None else time.monotonic() + max_duration
     def pending() -> bool:
         return ((deadline is None or time.monotonic() < deadline) and not (directory / "resolved").exists()
+                and not (state_dir / "dismissed" / key(call)).exists()
                 and any(not (directory / f"{i}.done").exists() for i in range(len(questions))))
     while pending():
         play_cue()
@@ -142,10 +152,14 @@ def run(action: str, state_dir: Path, data: dict, *, interval: float = 2.0) -> N
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("start", "stop", "cancel", "start-async", "answer-async"))
+    parser.add_argument("action", choices=("start", "stop", "cancel", "start-async", "answer-async", "dismiss-async"))
     parser.add_argument("--state-dir", type=Path, default=DEFAULT_DIR)
+    parser.add_argument("--call-id", help="tool-use ID of the obsolete asynchronous question")
     args = parser.parse_args()
     try:
+        if args.action == "dismiss-async":
+            dismiss_async(args.state_dir, args.call_id)
+            return 0
         data = json.load(sys.stdin)
         if args.action.endswith("-async"):
             run_async(args.action, args.state_dir, data)

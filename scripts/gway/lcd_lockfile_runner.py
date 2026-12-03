@@ -645,6 +645,9 @@ class Runner:
         try:
             while not STOP:
                 self.maintain_notices(now_utc(), time.monotonic())
+                # Refresh independently of rotation and modal/priority screens.
+                if self.agent_console.available():
+                    self.agent_console.refresh_if_due()
                 broker = self.interactive
                 if broker is not None and not broker.thread.is_alive():
                     log("lcd-interaction-stopped")

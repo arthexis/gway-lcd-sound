@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/gway"))
 from lcd_engine.agentops import AgentConsole, frame, START, STOP
 from lcd_engine.model import Payload
 from lcd_lockfile_runner import Runner
+import lcd_lockfile_runner as lcd_runner
 
 NOW = datetime(2026, 12, 2, tzinfo=timezone.utc)
 
@@ -63,6 +64,94 @@ def test_status_cache_is_bounded_and_nonblocking(tmp_path):
     assert len(calls) == 1
     clock[0] = 121
     assert c.payload().line2 == "Status unknown"
+
+
+def test_background_refresh_keeps_status_fresh_without_frame_selection(tmp_path):
+    clock = [0.]
+    refreshed = threading.Event()
+    calls = []
+
+    class Console(AgentConsole):
+        def _refresh(self):
+            super()._refresh()
+            refreshed.set()
+
+    def run(args, **kwargs):
+        calls.append(args)
+        return SimpleNamespace(stdout=json.dumps({"status": "ok", "data": data()}))
+
+    c = Console(tmp_path / "agent", clock=lambda: clock[0], run=run)
+    for tick in (0., 61., 122., 183.):
+        clock[0] = tick
+        refreshed.clear()
+        c.refresh_if_due()
+        assert refreshed.wait(1)
+    clock[0] = 220.
+    assert c.payload().line1 == "AGENT OPS 0/3"
+    assert len(calls) == 4
+
+
+def test_failed_background_refresh_reports_unknown(tmp_path):
+    clock = [0.]
+    refreshed = threading.Event()
+    fail = [False]
+
+    class Console(AgentConsole):
+        def _refresh(self):
+            super()._refresh()
+            refreshed.set()
+
+    def run(args, **kwargs):
+        if fail[0]:
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+        return SimpleNamespace(stdout=json.dumps({"status": "ok", "data": data()}))
+
+    c = Console(tmp_path / "agent", clock=lambda: clock[0], run=run)
+    c.refresh_if_due()
+    assert refreshed.wait(1)
+    assert c.payload().line1 == "AGENT OPS 0/3"
+    clock[0] = 61.
+    fail[0] = True
+    refreshed.clear()
+    c.refresh_if_due()
+    assert refreshed.wait(1)
+    assert c.payload().line2 == "Status unknown"
+
+
+def test_runner_refreshes_while_interaction_is_frozen(tmp_path, monkeypatch):
+    executable = tmp_path / "agent"
+    executable.touch()
+    refreshed = threading.Event()
+
+    class Console(AgentConsole):
+        def _refresh(self):
+            super()._refresh()
+            refreshed.set()
+
+    console = Console(executable, run=lambda *a, **kw: SimpleNamespace(
+        stdout=json.dumps({"status": "ok", "data": data()})))
+    class FrozenBroker:
+        thread = SimpleNamespace(is_alive=lambda: True)
+        def take_base_actions(self): return []
+        def take_shorts(self): return []
+        def modal_screen(self): return None
+        def frozen(self): return True
+        def close(self): pass
+
+    r = Runner(SimpleNamespace(lock_dir=[tmp_path], rotation_seconds=10, event_seconds=10))
+    r.agent_console = console
+    r.interactive = FrozenBroker()
+    monkeypatch.setattr(r, "setup", lambda: None)
+    monkeypatch.setattr(r, "setup_interaction", lambda: None)
+    monkeypatch.setattr(r, "cleanup_pid_files", lambda: None)
+    monkeypatch.setattr(lcd_runner, "STOP", False)
+    monkeypatch.setattr(lcd_runner, "log", lambda *a, **kw: None)
+    def wait_frame():
+        assert refreshed.wait(1)
+        lcd_runner.STOP = True
+    monkeypatch.setattr(r, "wait_frame", wait_frame)
+    assert r.run_forever() == 0
+    assert console.payload().line1 == "AGENT OPS 0/3"
 
 
 def test_voice_never_starts_without_monitor_or_admission(tmp_path):
