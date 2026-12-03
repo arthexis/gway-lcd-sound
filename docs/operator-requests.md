@@ -82,3 +82,19 @@ Synthetic tests cover the modal, stale requests, response reconciliation,
 private configuration and motif seeding. Actual physical button behavior,
 sound audition, installed client and Android cross-device responses are
 canary acceptance steps, not claims of this PR.
+
+
+## Preferred existing-identity mode
+
+On the enrolled gway-001, no additional responder config or token is needed
+when Watchtower explicitly binds the existing Feed producer to the mobile
+operator inbox with `--allow-local-reply`. In this mode the LCD calls
+`gway-remote request --local-reply`; the server permits only listing and
+answering questions originating from that exact producer. The host can
+also submit these replies programmatically; the button is an interaction
+mechanism, not a security approval or proof of human presence. Existing
+execution authorization is unchanged. The separate `--allow-answer` CLI
+opt-in still controls physical submission. Explicit private responder
+configurations remain supported for independently trusted consoles; never
+copy credentials between roles. A malformed or missing explicit config
+does not fall back to the local identity.
