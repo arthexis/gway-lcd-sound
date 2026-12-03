@@ -25,7 +25,7 @@ from pathlib import Path
 # Allow the installed standalone script to locate the adjacent pure LCD engine.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lcd_engine.model import Payload, EventPayload, ChannelState
-from lcd_engine.rendering import clean_line, scroll_segment
+from lcd_engine.rendering import clean_line, modal_row, scroll_segment
 from lcd_engine.scheduler import Scheduler
 from lcd_engine.interaction_host import Broker, Screen, load_registry, socket_path
 from lcd_engine.reports import current_payload as reports_payload
@@ -673,7 +673,7 @@ class Runner:
                         was_modal = True
                         step = int(time.monotonic() / max(self.args.poll_seconds, .05))
                         self.render_interactive(
-                            modal, scroll_segment(modal.lines[0], step),
+                            modal, modal_row(modal.lines[0], step),
                             scroll_segment(modal.lines[1], step), "modal",
                             source="modal", origin="interaction")
                         self.wait_frame()

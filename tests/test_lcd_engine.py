@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from scripts.gway.lcd_engine.model import Payload
-from scripts.gway.lcd_engine.rendering import clean_line, scroll_segment
+from scripts.gway.lcd_engine.rendering import clean_line, modal_row, scroll_segment
 from scripts.gway.lcd_engine.scheduler import Scheduler
 
 
@@ -11,6 +11,13 @@ def test_renderer_matches_existing_character_contract():
     assert clean_line("A\nB\r\x00C") == "A B  C"
     assert scroll_segment("Ready", 0) == "Ready".ljust(16)
     assert scroll_segment("ABCDEFGHIJKLMNOPQRST", 1) == "BCDEFGHIJKLMNOPQ"
+
+
+def test_modal_marker_stays_visible_while_full_title_scrolls():
+    assert modal_row("CLOCK", 0) == ">CLOCK".ljust(16)
+    title = "ABCDEFGHIJKLMNOP"
+    assert modal_row(title, 0) == ">ABCDEFGHIJKLMNO"
+    assert modal_row(title, 1) == ">BCDEFGHIJKLMNOP"
 
 
 def test_runner_pr_preempts_events_and_normal_until_removed():
