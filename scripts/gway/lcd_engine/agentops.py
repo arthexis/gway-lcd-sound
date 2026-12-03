@@ -58,7 +58,7 @@ def frame(data, index=0, *, now=None, feedback=None):
                 rows.append(issue.split("/", 1)[1][:16])
             phase = reservation.get("progress")
             if isinstance(phase, dict) and phase.get("freshness") == "fresh":
-                label = {"executing": "Agent executing", "provisioning": "Agent preparing",
+                label = {"executing": "Agent executing", "waiting_for_operator": "Awaiting reply", "provisioning": "Agent preparing",
                          "delivering": "Agent reporting"}.get(phase.get("phase"))
                 if label:
                     rows.append(label)
