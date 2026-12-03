@@ -29,7 +29,9 @@ from lcd_engine.rendering import clean_line, scroll_segment
 from lcd_engine.scheduler import Scheduler
 from lcd_engine.interaction_host import Broker, Screen, load_registry, socket_path
 from lcd_engine.reports import current_payload as reports_payload
-from lcd_engine.notifications import current_payload as notice_payload
+from lcd_engine.notifications import (
+    MAINTENANCE_INTERVAL, current_payload as notice_payload, prune_expired,
+)
 from lcd_engine.undervoltage import Incident, read_active, display_time
 from lcd_engine.voice import read_voice
 from lcd_engine.agentops import AgentConsole, START as VOICE_START, STOP as VOICE_STOP
@@ -187,6 +189,7 @@ class Runner:
         self.args = args
         self.lock_dirs = [Path(path).expanduser() for path in args.lock_dir]
         self.lock_dirs = list(dict.fromkeys(self.lock_dirs))
+        self.next_notice_maintenance = 0.0
         self.channels: dict[str, ChannelState] = {}
         self.order: tuple[str, ...] = DEFAULT_ORDER
         self.order_index = 0
@@ -426,6 +429,7 @@ class Runner:
         *,
         source: str = "normal",
         origin: str = "",
+        generation: str | None = None,
         voice_dots: int | None = None,
     ) -> bool:
         row1 = line1[:COLUMNS].ljust(COLUMNS)
@@ -465,6 +469,8 @@ class Runner:
                 "source": source,
                 "origin": origin,
             }
+            if generation is not None and source in {"runner", "event"}:
+                frame["generation"] = generation
             if voice_dots is not None:
                 frame["voice_dots"] = voice_dots
             temp = CURRENT_FRAME_FILE.with_suffix(f".{os.getpid()}.tmp")
@@ -510,10 +516,17 @@ class Runner:
             return None
         return Payload('UNDERVOLTAGE', display_time(first_seen), label='undervoltage')
 
+    def maintain_notices(self, now, monotonic):
+        if (getattr(self.args, "prune_expired_notices", False)
+                and not self.args.dry_run and monotonic >= self.next_notice_maintenance):
+            self.next_notice_maintenance = monotonic + MAINTENANCE_INTERVAL
+            prune_expired(self.lock_dirs, now=now, since=getattr(self.args, 'notice_prune_since', None))
+
     def run_once(self) -> int:
         now = now_utc()
         warning = self.undervoltage_payload()
         monotonic = time.monotonic()
+        self.maintain_notices(now, monotonic)
         notice = notice_payload(self.lock_dirs, now=now, monotonic=monotonic)
         urgent = notice if notice and notice.label in ("notice-critical", "notice-error") else None
         voice = read_voice(self.lock_dirs, monotonic)
@@ -544,6 +557,7 @@ class Runner:
                 payload.label,
                 source=source,
                 origin=str(payload.source) if payload.source else payload.label,
+                generation=payload.generation,
             )
         return 0
 
@@ -630,6 +644,7 @@ class Runner:
         was_modal = False
         try:
             while not STOP:
+                self.maintain_notices(now_utc(), time.monotonic())
                 broker = self.interactive
                 if broker is not None and not broker.thread.is_alive():
                     log("lcd-interaction-stopped")
@@ -726,6 +741,7 @@ class Runner:
                 self.render_interactive(
                     screen, line1, line2, shown.label, source=source,
                     origin=str(shown.source) if shown.source else shown.label,
+                    generation=shown.generation,
                 )
                 if choice.advance_normal:
                     if self.order:
@@ -756,6 +772,16 @@ def parse_lock_dirs(values: list[str] | None) -> list[Path]:
     return [Path(raw).expanduser() for raw in raw_values]
 
 
+def notice_prune_cutoff(value):
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            raise ValueError
+        return parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        raise argparse.ArgumentTypeError("notice prune cutoff must be an ISO timestamp with timezone") from None
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Standalone lockfile-driven LCD1602 runner.")
     parser.add_argument("--lock-dir", action="append", default=None, help="Directory containing lcd-* lockfiles; may be repeated.")
@@ -768,6 +794,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--button-chip", type=int, default=int(os.environ.get("LCD_BUTTON_CHIP", "0")))
     parser.add_argument("--button-registry", default=os.environ.get("LCD_INTERACTION_REGISTRY"),
                         help="Local action allowlist and argument schemas.")
+    parser.add_argument("--prune-expired-notices", action="store_true",
+                        default=os.environ.get("LCD_PRUNE_EXPIRED_NOTICES") == "1",
+                        help="Remove validated expired notices from owner-only stores every 15 seconds.")
+    parser.add_argument("--notice-prune-since", type=notice_prune_cutoff,
+                        default=os.environ.get("LCD_NOTICE_PRUNE_SINCE"),
+                        help="Optional lower bound on expiry timestamps for periodic cleanup.")
     parser.add_argument("--no-hardware", action="store_true", help="Write only the fallback work/history files.")
     parser.add_argument("--stop-embedded", action="store_true", help="Stop embedded apps.screens.lcd_screen.runner processes owned by this user.")
     parser.add_argument("--once", action="store_true", help="Render one frame and exit.")

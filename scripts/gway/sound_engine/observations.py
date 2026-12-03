@@ -216,7 +216,11 @@ def lcd_display_state() -> dict[str, str]:
     origin = frame.get("origin")
     if not isinstance(source, str) or not isinstance(origin, str):
         return {}
-    return {"source": source, "origin": origin}
+    result = {"source": source, "origin": origin}
+    generation = frame.get("generation")
+    if isinstance(generation, str):
+        result["generation"] = generation
+    return result
 
 
 def upgrade_state() -> dict[str, Any]:
