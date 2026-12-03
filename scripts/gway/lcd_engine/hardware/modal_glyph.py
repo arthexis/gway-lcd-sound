@@ -1,7 +1,8 @@
 """CGRAM slot reserved for the reverse-video modal marker."""
 
 MODAL_SLOT = 5  # Voice progress uses slots 0 through 4.
-MODAL_GLYPH = (31, 23, 27, 29, 27, 23, 31, 31)
+# Two dark chevrons on a lit 5x8 background.
+MODAL_GLYPH = (31, 11, 21, 26, 21, 11, 31, 31)
 
 
 def write_modal_frame(lcd, line1, line2):

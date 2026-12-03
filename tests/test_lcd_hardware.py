@@ -109,7 +109,7 @@ def test_modal_glyph_and_voice_bar_use_separate_slots(monkeypatch, driver):
     monkeypatch.setattr(lcd, "write_frame", lambda first, second: frames.append((first, second)))
     lcd.write_modal_frame(">HOST", "details")
     assert commands == [0x40 + 8 * MODAL_SLOT]
-    assert tuple(data) == MODAL_GLYPH
+    assert tuple(data) == MODAL_GLYPH == (31, 11, 21, 26, 21, 11, 31, 31)
     assert frames[-1] == (chr(MODAL_SLOT) + "HOST", "details")
     lcd.write_voice_frame("VOICE", 7)
     assert commands[1:] == [0x40 + 8 * n for n in range(5)]
