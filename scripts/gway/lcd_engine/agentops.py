@@ -101,13 +101,19 @@ class AgentConsole:
             self.data, self.updated = data, self.clock()
             self.refreshing = False
 
-    def payload(self):
+    def refresh_if_due(self):
+        """Schedule a bounded refresh without waiting for an LCD frame."""
         with self.lock:
             now = self.clock()
             if now >= self.next_refresh and not self.refreshing:
                 self.next_refresh = now + 60
                 self.refreshing = True
                 threading.Thread(target=self._refresh, daemon=True).start()
+
+    def payload(self):
+        self.refresh_if_due()
+        with self.lock:
+            now = self.clock()
             data = self.data if now-self.updated <= 120 else None
             message = self.feedback if now < self.feedback_until else None
             if self.working:
