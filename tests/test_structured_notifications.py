@@ -148,3 +148,88 @@ def test_publisher_payload_roundtrip():
     assert parse_notice(json.dumps(agent())) == agent()
     with pytest.raises(ValueError):
         parse_notice(json.dumps(agent()) + " " * 4096)
+
+
+def test_blocked_uses_the_same_silent_structured_rotation_as_failed(tmp_path):
+    note = agent(state="interrupted", severity="error", reason_code="RUN_INTERRUPTED")
+    store_notice(tmp_path, note, now=NOW)
+    top = current_payload([tmp_path], now=NOW, monotonic=0)
+    second = current_payload([tmp_path], now=NOW, monotonic=5)
+    assert (top.line1, top.label) == ("AGT@001 BLOCKED", "notice-error")
+    assert second.line2 == "RUN INTERRUPTED"
+    assert current_payload([tmp_path], now=NOW + timedelta(seconds=120)) is None
+
+
+def test_maintenance_prunes_only_owned_valid_expired_records(tmp_path):
+    from lcd_engine.notifications import prune_expired
+
+    active = store_notice(tmp_path, fleet(), now=NOW)
+    expired = store_notice(tmp_path, agent(expires_in=5), now=NOW)
+    legacy = tmp_path / "lcd-event-charge.lck"
+    legacy.write_text("Charging\nPreserve this\n")
+    malformed = tmp_path / ("lcd-notice-" + "0" * 32 + ".json")
+    malformed.write_text('{"expires_at":"2000-01-01T00:00:00Z"}')
+    unrelated = tmp_path / ("lcd-notice-" + "1" * 32 + ".json")
+    unrelated.write_bytes(expired.read_bytes())  # Record identity does not match its name.
+    link = tmp_path / ("lcd-notice-" + "2" * 32 + ".json")
+    link.symlink_to(active)
+    hard_note = store_notice(tmp_path, agent(episode_id="multi-link", expires_in=5), now=NOW)
+    hard_target = tmp_path / "outside-notice-store"
+    hard_target.hardlink_to(hard_note)
+
+    assert prune_expired([tmp_path], now=NOW + timedelta(seconds=5)) == 1
+    assert not expired.exists()
+    assert active.exists() and legacy.exists() and malformed.exists() and unrelated.exists()
+    assert link.is_symlink() and hard_note.exists() and hard_target.exists()
+    assert prune_expired([tmp_path], now=NOW + timedelta(seconds=6)) == 0
+
+
+def test_busy_or_shared_notice_store_is_not_modified(tmp_path):
+    from lcd_engine.notifications import _store_lock, prune_expired
+
+    expired = store_notice(tmp_path, agent(expires_in=5), now=NOW)
+    later = NOW + timedelta(seconds=10)
+    with _store_lock(tmp_path, blocking=True):
+        assert prune_expired([tmp_path], now=later) == 0
+        assert expired.exists()
+    tmp_path.chmod(0o770)
+    assert prune_expired([tmp_path], now=later) == 0
+    tmp_path.chmod(0o700)
+    assert prune_expired([tmp_path], now=later) == 1
+    assert not expired.exists()
+
+
+def test_old_writer_refresh_wins_over_expiry_scan(tmp_path, monkeypatch):
+    from lcd_engine import notifications
+
+    note = agent(expires_in=5)
+    path = store_notice(tmp_path, note, now=NOW)
+    later = NOW + timedelta(seconds=6)
+    real_read = notifications.read_text_generation
+    def refresh_after_read(p, **kwargs):
+        old = real_read(p, **kwargs)
+        renewed = p.with_suffix(".new")
+        renewed.write_text(json.dumps({"schema": 1, "notice": note,
+                            "expires_at": (later + timedelta(seconds=5)).isoformat()}))
+        renewed.replace(p)
+        return old
+    monkeypatch.setattr(notifications, "read_text_generation", refresh_after_read)
+    assert notifications.prune_expired([tmp_path], now=later) == 0
+    assert path.exists()
+    monkeypatch.setattr(notifications, "read_text_generation", real_read)
+    assert read_notices([tmp_path], now=later)[0][3] == path
+
+
+def test_expired_records_cannot_hide_active_notices_at_read_limit(tmp_path):
+    from lcd_engine.notifications import _notice_filename, MAX_ACTIVE
+
+    for n in range(MAX_ACTIVE + 8):
+        doc = agent(episode_id=f"historical-{n}", expires_in=5)
+        (tmp_path / _notice_filename(doc)).write_text(json.dumps({
+            "schema": 1, "notice": doc, "expires_at": (NOW + timedelta(seconds=5)).isoformat(),
+        }))
+    live = fleet()
+    (tmp_path / _notice_filename(live)).write_text(json.dumps({
+        "schema": 1, "notice": live, "expires_at": (NOW + timedelta(seconds=30)).isoformat(),
+    }))
+    assert [item[2] for item in read_notices([tmp_path], now=NOW + timedelta(seconds=7))] == [live]

@@ -15,6 +15,38 @@ def added_removed(before: dict[str, Any], after: dict[str, Any], key: str) -> tu
     return after_keys - before_keys, before_keys - after_keys
 
 
+def _legacy_lcd_owner(display):
+    source = display.get("source")
+    origin = display.get("origin")
+    # Structured notices already have a durable producer-side sound owner.
+    # Accept both the present source tag and the notice filename, so frames
+    # from a mixed-version renderer never become legacy audio.
+    if (str(source or "").startswith("notice-")
+            or re.fullmatch(r"lcd-notice-[0-9a-f]{32}\.json", Path(str(origin or "")).name)):
+        return None
+    return [source, origin, display.get("generation")]
+
+
+def handle_lcd_takeover(previous, current, runtime, *, dry_run):
+    previous_owner = _legacy_lcd_owner(previous.get("lcd_display") or {})
+    if "legacy_lcd_owner" not in runtime:
+        runtime["legacy_lcd_owner"] = previous_owner
+    owner = _legacy_lcd_owner(current.get("lcd_display") or {})
+    if owner is None:
+        runtime["legacy_lcd_covered"] = True
+        # A notice temporarily masks the existing legacy frame; do not
+        # replay the same legacy sound when the notice pages end.
+        return
+    last_owner = runtime["legacy_lcd_owner"]
+    covered = runtime.pop("legacy_lcd_covered", False)
+    runtime["legacy_lcd_owner"] = owner
+    takeover = last_owner is None or owner[:2] != last_owner[:2]
+    replaced_while_covered = (covered and last_owner is not None and last_owner[2]
+                              and owner[2] and owner[2] != last_owner[2])
+    if (takeover or replaced_while_covered) and owner[0] not in {None, "", "normal", "reports"}:
+        play("lcd-external-change", "notice", owner[0], dry_run=dry_run)
+
+
 def process_changes(previous: dict[str, Any], current: dict[str, Any], runtime: dict[str, Any], *, dry_run: bool) -> None:
     for mac in sorted(added_removed(previous, current, "ap_stations")[0]):
         play("ap-connect", "ap-connect", mac, dry_run=dry_run)
@@ -89,22 +121,7 @@ def process_changes(previous: dict[str, Any], current: dict[str, Any], runtime: 
         if changed:
             play("lcd-important", "lcd-important", ",".join(sorted(changed)), dry_run=dry_run)
 
-    old_display = previous.get("lcd_display") or {}
-    new_display = current.get("lcd_display") or {}
-    if (
-        new_display.get("source") not in {None, "", "normal", "reports"}
-        and not str(new_display.get("source", "")).startswith("notice-")
-        and (
-            old_display.get("source") != new_display.get("source")
-            or old_display.get("origin") != new_display.get("origin")
-        )
-    ):
-        play(
-            "lcd-external-change",
-            "notice",
-            new_display["source"],
-            dry_run=dry_run,
-        )
+    handle_lcd_takeover(previous, current, runtime, dry_run=dry_run)
 
     if previous.get("feedback_files") != current.get("feedback_files"):
         old = previous.get("feedback_files") or {}

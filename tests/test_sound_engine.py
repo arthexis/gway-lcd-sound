@@ -98,3 +98,43 @@ def test_reports_carousel_does_not_emit_takeover_or_rotation_audio(monkeypatch):
     events.process_changes(urgent, reports, runtime, dry_run=True)
     events.process_changes(reports, baseline, runtime, dry_run=True)
     assert emitted == [("lcd-external-change", "notice", "event")]
+
+
+def test_notice_pages_do_not_duplicate_producer_audio_or_replay_covered_legacy(monkeypatch):
+    emitted = []
+    monkeypatch.setattr(events, "play", lambda event, sound, detail="", *, dry_run=False:
+                        emitted.append((event, sound, detail)))
+    def frame(source, origin):
+        return {"lcd_display": {"source": source, "origin": origin}}
+    legacy = frame("event", "lcd-event-alarm.lck")
+    later_event = frame("event", "lcd-event-different.lck")
+    notice_path = "/tmp/lcd-notice-" + "a" * 32 + ".json"
+    other_path = "/tmp/lcd-notice-" + "b" * 32 + ".json"
+    sequence = [
+        frame("normal", "clock"), legacy,
+        frame("notice-error", notice_path),  # BLOCKED or FAILED, producer owns the cue.
+        frame("notice-error", notice_path),  # Additional page of the same incident.
+        frame("event", other_path),         # Mixed-version renderer marks a notice as an event.
+        frame("notice-important", other_path),
+        legacy,                            # Same legacy alert becomes visible again.
+        later_event,                       # A new legacy takeover still deserves its cue.
+        frame("reports", "lcd-reports.json"),
+        later_event,                       # A true return after normal/Reports remains audible.
+    ]
+    runtime = {}
+    for before, after in zip(sequence, sequence[1:]):
+        events.process_changes(before, after, runtime, dry_run=True)
+    assert emitted == [("lcd-external-change", "notice", "event")] * 3
+
+
+def test_new_legacy_alert_at_same_path_during_notice_can_still_sound(monkeypatch):
+    emitted = []
+    monkeypatch.setattr(events, "play", lambda *args, **kwargs: emitted.append(args))
+    old = {"lcd_display": {"source": "event", "origin": "alarm.lck", "generation": "1"}}
+    refreshed = {"lcd_display": dict(old["lcd_display"], generation="2")}
+    blocked = {"lcd_display": {"source": "notice-error", "origin": "notice"}}
+    state = {}
+    events.process_changes(old, blocked, state, dry_run=True)
+    events.process_changes(blocked, refreshed, state, dry_run=True)
+    events.process_changes(refreshed, refreshed, state, dry_run=True)
+    assert emitted == [("lcd-external-change", "notice", "event")]

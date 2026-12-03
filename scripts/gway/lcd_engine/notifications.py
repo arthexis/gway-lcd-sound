@@ -6,8 +6,11 @@ or plays sound. Audio is emitted once by the durable producer.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+import fcntl
 import hashlib
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -17,13 +20,16 @@ import tempfile
 import unicodedata
 
 from .model import Payload
-from .lockfiles import read_text_generation
+from .lockfiles import generation_for_stat, read_text_generation
 
 SCHEMA = "gway-notification/v1"
 MAX_BYTES = 4096
 MAX_ACTIVE = 32
 MAX_PAGES = 16
 PREFIX = "lcd-notice-"
+NOTICE_FILE = re.compile(r"lcd-notice-[0-9a-f]{32}\.json\Z")
+MAX_SCAN = 256
+MAINTENANCE_INTERVAL = 15.0
 NODE = re.compile(r"(?:gway-[0-9]{3,}|ocpp-abb-1|gelectriic\.com)\Z")
 REPO = re.compile(r"[A-Za-z0-9_.-]{1,64}/[A-Za-z0-9_.-]{1,100}\Z")
 SERVICE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}\Z")
@@ -175,51 +181,122 @@ def _datetime(raw):
         return None
 
 
-def store_notice(root, doc, *, now=None):
+def _notice_filename(doc):
+    digest = hashlib.sha256(_identity(doc).encode()).hexdigest()[:32]
+    return PREFIX + digest + ".json"
+
+
+@contextmanager
+def _store_lock(root, *, blocking):
+    """Serialize owner publication and cleanup; readers never wait for writers."""
+    info = root.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+            or info.st_mode & 0o022):
+        raise PermissionError("unsafe notification directory")
+    flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+    fd = os.open(root / ".lcd-notice-store.lock", flags, 0o600)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o022 or info.st_nlink != 1):
+            raise PermissionError("unsafe notification lock")
+        fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+        yield
+    finally:
+        os.close(fd)
+
+
+def _candidate_paths(root):
+    # Normal stores have at most MAX_ACTIVE files. Allow a bounded recovery
+    # scan for older stores with leftover entries without blocking LCD polling.
+    return islice(root.glob(PREFIX + "*.json"), MAX_SCAN)
+
+
+def _owned_notices(root, now):
+    """Under the shared lock, prune only validated, unchanged expired notices."""
+    active = 0
+    removed = 0
+    for path in _candidate_paths(root):
+        if not NOTICE_FILE.fullmatch(path.name):
+            continue
+        try:
+            initial = path.lstat()
+            if (not stat.S_ISREG(initial.st_mode) or initial.st_uid != os.geteuid()
+                    or initial.st_nlink != 1 or not 0 < initial.st_size <= MAX_BYTES):
+                continue
+            raw, generation = read_text_generation(path, max_bytes=MAX_BYTES, nofollow=True)
+            if generation_for_stat(path, initial) != generation:
+                continue
+            doc, expiry = _record(raw)
+            if _notice_filename(doc) != path.name:
+                continue
+            if expiry > now:
+                active += 1
+                continue
+            if generation_for_stat(path, path.lstat()) == generation:
+                path.unlink()
+                removed += 1
+        except (OSError, ValueError, TypeError):
+            continue
+    return active, removed
+
+
+def _record(raw):
+    record = json.loads(raw)
+    if (type(record) is not dict or set(record) != {"schema", "notice", "expires_at"}
+            or type(record["schema"]) is not int or record["schema"] != 1):
+        raise ValueError("invalid stored notification")
+    expiry = _datetime(record["expires_at"])
+    if expiry is None:
+        raise ValueError("invalid stored expiry")
+    return valid_notice(record["notice"]), expiry
+
+
+def prune_expired(lock_dirs, *, now=None):
+    """Best-effort maintenance; never emit audio or delete unrecognized files."""
     now = now or datetime.now(timezone.utc)
+    removed = 0
+    for root in map(Path, lock_dirs):
+        try:
+            with _store_lock(root, blocking=False):
+                removed += _owned_notices(root, now)[1]
+        except OSError:
+            # A missing, unowned, shared, or busy store remains untouched.
+            continue
+    return removed
+
+
+def store_notice(root, doc, *, now=None):
     valid_notice(doc)
     render(doc)  # Enforce page count before committing any state.
     root = Path(root)
     if root.is_symlink():
         raise PermissionError("unsafe notification directory")
     root.mkdir(parents=True, mode=0o700, exist_ok=True)
-    key = hashlib.sha256(_identity(doc).encode()).hexdigest()[:32]
-    path = root / (PREFIX + key + ".json")
-    if path.is_symlink() or (path.exists() and not path.is_file()):
-        raise PermissionError("unsafe notification target")
-    # Keep at most 32 active episodes and prune expired owned regular files.
-    active = 0
-    for entry in list(root.glob(PREFIX + "*.json"))[:256]:
+    path = root / _notice_filename(doc)
+    with _store_lock(root, blocking=True):
+        now = now or datetime.now(timezone.utc)
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise PermissionError("unsafe notification target")
+        active, _ = _owned_notices(root, now)
+        if active >= MAX_ACTIVE and not path.exists():
+            raise ValueError("notification capacity exceeded")
+        record = {"schema": 1, "notice": doc,
+                  "expires_at": (now + timedelta(seconds=doc["expires_in"])).isoformat()}
+        data = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        if len(data) > MAX_BYTES:
+            raise ValueError("stored notification exceeds budget")
+        fd, temporary = tempfile.mkstemp(dir=root, prefix=".lcd-notice-")
         try:
-            info = entry.lstat()
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
-                continue
-            record = json.loads(entry.read_text(encoding="utf-8")[:MAX_BYTES + 1])
-            expiry = _datetime(record.get("expires_at"))
-            if expiry is None or expiry <= now:
-                entry.unlink()
-            elif entry != path:
-                active += 1
-        except (OSError, ValueError, TypeError):
-            continue
-    if active >= MAX_ACTIVE and not path.exists():
-        raise ValueError("notification capacity exceeded")
-    record = {"schema": 1, "notice": doc,
-              "expires_at": (now + timedelta(seconds=doc["expires_in"])).isoformat()}
-    data = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode()
-    if len(data) > MAX_BYTES:
-        raise ValueError("stored notification exceeds budget")
-    fd, temporary = tempfile.mkstemp(dir=root, prefix=".lcd-notice-")
-    try:
-        with os.fdopen(fd, "wb") as out:
-            os.fchmod(out.fileno(), 0o600)
-            out.write(data)
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+            with os.fdopen(fd, "wb") as out:
+                os.fchmod(out.fileno(), 0o600)
+                out.write(data)
+                out.flush()
+                os.fsync(out.fileno())
+            os.replace(temporary, path)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
     return path
 
 
@@ -230,7 +307,7 @@ def read_notices(lock_dirs, *, now=None, excluded=(), include_generation=False):
         root = Path(root)
         if root.is_symlink():
             continue
-        for path in sorted(root.glob(PREFIX + "*.json"))[:MAX_ACTIVE]:
+        for path in _candidate_paths(root):
             try:
                 info = path.lstat()
                 if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES or info.st_size < 1:
@@ -238,14 +315,9 @@ def read_notices(lock_dirs, *, now=None, excluded=(), include_generation=False):
                 raw, generation = read_text_generation(path, max_bytes=MAX_BYTES, nofollow=True)
                 if generation in excluded:
                     continue
-                record = json.loads(raw)
-                if (type(record) is not dict or set(record) != {"schema", "notice", "expires_at"}
-                        or record["schema"] != 1):
+                doc, expiry = _record(raw)
+                if not now < expiry <= now + timedelta(seconds=301):
                     continue
-                expiry = _datetime(record["expires_at"])
-                if expiry is None or not now < expiry <= now + timedelta(seconds=301):
-                    continue
-                doc = valid_notice(record["notice"])
                 item = (PRIORITY[doc["severity"]], _identity(doc), doc, path)
                 found.append((*item, generation) if include_generation else item)
             except (OSError, ValueError, TypeError):

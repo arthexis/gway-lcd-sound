@@ -52,3 +52,24 @@ def test_important_notice_yields_to_event_but_preempts_reports(tmp_path, monkeyp
     (tmp_path / "lcd-event-test.lck").write_text(f"Event\nImportant\n{expiry}\n")
     item.run_once()
     assert "event" in capsys.readouterr().out
+
+
+def test_runner_notice_maintenance_is_opt_in_rate_limited_and_dry_run_safe(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import lcd_lockfile_runner as runner
+
+    calls = []
+    monkeypatch.setattr(runner, "prune_expired", lambda roots, **kwargs: calls.append(roots))
+    owner = runner.Runner.__new__(runner.Runner)
+    owner.lock_dirs = [tmp_path]
+    owner.next_notice_maintenance = 0.0
+    owner.args = SimpleNamespace(dry_run=False, prune_expired_notices=False)
+    owner.maintain_notices(None, 0)
+    owner.args.prune_expired_notices = True
+    owner.args.dry_run = True
+    owner.maintain_notices(None, 0)
+    assert calls == []
+    owner.args.dry_run = False
+    for timestamp in (0, 0.5, 14, 15, 15.5):
+        owner.maintain_notices(None, timestamp)
+    assert calls == [[tmp_path], [tmp_path]]

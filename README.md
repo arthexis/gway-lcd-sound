@@ -309,3 +309,19 @@ File playback is local-only: configured remote sound routes reject file paths in
 - Input is restricted to regular files at most 1 MiB, 64 MIDI tracks, 20,000 events and 300 seconds; file playback is one-shot (no repeat, event, motif or cooldown). Remote MCP contract is unchanged.
 
 Physical GPIO and speaker acceptance remains a separate controlled field test.
+
+### Structured operational notice audio and expiry
+
+AgentOps, fleet, and deployment producers own their episode/state sound.
+The LCD receiver is display-only: refreshing a notice, rotating its pages,
+and revealing the same covered legacy alert do not emit a second sound.
+An interrupted AgentOps notice is still shown as `BLOCKED` at error priority.
+
+The runner always ignores notices at their expiry. To also remove expired
+notice files without waiting for the next publication, opt in with
+`LCD_PRUNE_EXPIRED_NOTICES=1` on `lcd-lockfile.service` (or pass
+`--prune-expired-notices`). Every 15 seconds the runner attempts bounded,
+nonblocking cleanup. It only deletes owned, validated, unchanged expired
+records in owner-managed directories that other users cannot write. It does
+not touch legacy lockfiles, Reports pages, symlinks, malformed records or
+in-flight publications. The producer-side store uses the same cleanup lock.
