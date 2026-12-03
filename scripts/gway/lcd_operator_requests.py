@@ -125,16 +125,26 @@ class Broker:
 
     def operation(self, op, **fields):
         packet = encode({"version": VERSION, "op": op, **fields})
-        self.conn.sendall(packet)
-        # IPC can interleave events and responses. Do not drop terminal events.
-        for _ in range(32):
-            msg = self.receive()
-            if msg.get("type") == "response":
-                if msg.get("ok") is not True or msg.get("op") != op:
-                    raise ValueError("LCD operation rejected")
-                return msg
-            self.events.append(msg)
-        raise ValueError("LCD response unavailable")
+        timeout = self.conn.gettimeout()
+        deadline = time.monotonic() + 3
+        try:
+            self.conn.settimeout(3)
+            self.conn.sendall(packet)
+            # IPC can interleave events and responses. Do not drop terminal events.
+            for _ in range(32):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self.conn.settimeout(remaining)
+                msg = self.receive()
+                if msg.get("type") == "response":
+                    if msg.get("ok") is not True or msg.get("op") != op:
+                        raise ValueError("LCD operation rejected")
+                    return msg
+                self.events.append(msg)
+            raise ValueError("LCD response unavailable")
+        finally:
+            self.conn.settimeout(timeout)
 
     def event(self):
         return self.events.pop(0) if self.events else self.receive()
@@ -215,7 +225,10 @@ def submit(config, panel, selected, *, client=call):
 def modal(broker, config, event, records, *, client=call):
     args = event.get("args")
     rid = args.get("request_id") if type(args) is dict else None
-    if event.get("action") != ACTION or rid not in records:
+    if event.get("action") != ACTION:
+        return
+    if type(rid) is not str or rid not in records:
+        broker.operation("complete", invocation_id=event["invocation_id"])
         return
     try:
         panel = Panel(records[rid])
