@@ -22,6 +22,18 @@ class EventSoundTests(unittest.TestCase):
             env={**os.environ, "GWAY_SOUND_EVENT_DB": str(self.db)}, timeout=10,
         )
 
+    def test_operator_question_motif_preserves_customization(self):
+        result = self.call("--event", "question", "--source", "operator-requests", "--resolve")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["sound"], "attention")
+        with sqlite3.connect(self.db) as db:
+            notes = json.loads(db.execute("SELECT notes FROM motifs WHERE source='operator-requests'").fetchone()[0])
+            self.assertEqual([n[0] for n in notes], [523.25, 784.0, 523.25])
+            db.execute("UPDATE motifs SET notes=? WHERE source='operator-requests'", (json.dumps([[440, 0.1, 0]]),))
+        self.assertEqual(self.call("--event", "question", "--source", "operator-requests", "--resolve").returncode, 0)
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(json.loads(db.execute("SELECT notes FROM motifs WHERE source='operator-requests'").fetchone()[0]), [[440, 0.1, 0]])
+
     def test_seeded_codex_mapping(self):
         result = self.call("--event", "SessionStart", "--source", "codex", "--resolve")
         self.assertEqual(result.returncode, 0, result.stderr)
