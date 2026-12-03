@@ -3,6 +3,7 @@ from __future__ import annotations
 import time
 from .bus import I2CBus
 from ..voice import dot_cells, install_dot_glyphs
+from .modal_glyph import write_modal_frame
 COLUMNS, ROWS = 16, 2
 
 class AiP31068LCD:
@@ -13,6 +14,7 @@ class AiP31068LCD:
         self.bus = bus
         self.address = address
         self.voice_glyphs_ready = False
+        self.modal_glyph_ready = False
 
     def command(self, cmd: int) -> None:
         self.bus.write_byte_data(self.address, 0x80, cmd & 0xFF)
@@ -51,6 +53,9 @@ class AiP31068LCD:
             install_dot_glyphs(self)
             self.voice_glyphs_ready = True
         self.write_frame(line1, dot_cells(dots))
+
+    def write_modal_frame(self, line1: str, line2: str) -> None:
+        write_modal_frame(self, line1, line2)
 
     def _write_row(self, row: int, text: str) -> None:
         padded = text[:COLUMNS].ljust(COLUMNS)

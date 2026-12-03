@@ -5,6 +5,7 @@ import pytest
 from scripts.gway.lcd_engine.hardware.discovery import select_device, prepare_lcd
 from scripts.gway.lcd_engine.hardware.pcf8574 import PCF8574LCD, LCDTimings
 from scripts.gway.lcd_engine.hardware.aip31068 import AiP31068LCD
+from scripts.gway.lcd_engine.hardware.modal_glyph import MODAL_GLYPH, MODAL_SLOT
 
 
 from tests.fixtures.hardware import RecordingBus as FakeBus
@@ -95,3 +96,24 @@ def test_device_close_releases_bus(monkeypatch, driver):
         lcd = PCF8574LCD(bus=bus, address=0x27, timings=LCDTimings())
     lcd.close()
     assert bus.closed
+
+
+@pytest.mark.parametrize("driver", ["aip31068", "pcf8574"])
+def test_modal_glyph_and_voice_bar_use_separate_slots(monkeypatch, driver):
+    bus = FakeBus()
+    lcd = (AiP31068LCD(bus=bus) if driver == "aip31068" else
+           PCF8574LCD(bus=bus, address=0x27, timings=LCDTimings()))
+    commands, data, frames = [], [], []
+    monkeypatch.setattr(lcd, "command", commands.append)
+    monkeypatch.setattr(lcd, "data", data.append)
+    monkeypatch.setattr(lcd, "write_frame", lambda first, second: frames.append((first, second)))
+    lcd.write_modal_frame(">HOST", "details")
+    assert commands == [0x40 + 8 * MODAL_SLOT]
+    assert tuple(data) == MODAL_GLYPH
+    assert frames[-1] == (chr(MODAL_SLOT) + "HOST", "details")
+    lcd.write_voice_frame("VOICE", 7)
+    assert commands[1:] == [0x40 + 8 * n for n in range(5)]
+    before = len(commands)
+    lcd.write_modal_frame(">CLOCK", "details")
+    assert len(commands) == before
+    assert frames[-1][0] == chr(MODAL_SLOT) + "CLOCK"

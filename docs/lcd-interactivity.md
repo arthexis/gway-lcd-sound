@@ -49,8 +49,8 @@ not remote events or authentication evidence. The default is disabled.
 | Long (800 ms to under 4000 ms), on release | Invoke confirmed registered action if any | Deliver long to owner |
 | Hold 4000 ms | No action, except stop on confirmed voice ON | Cancel immediately, consume release |
 
-While a modal owns the display, `>` in the first cell of the top row marks
-the modal. The rest of the title scrolls through the remaining 15 cells; the
+While a modal owns the display, a reverse-video `>` in the first cell of the
+top row marks the modal. The rest of the title scrolls through the remaining 15 cells; the
 second row is unchanged. The marker indicates ownership, not a particular
 button target, since each modal owner defines its own gestures.
 

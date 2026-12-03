@@ -457,7 +457,9 @@ class Runner:
         if self.lcd is None:
             return False
         try:
-            if voice_dots is None:
+            if source == "modal":
+                self.lcd.write_modal_frame(row1, row2)
+            elif voice_dots is None:
                 self.lcd.write_frame(row1, row2)
             else:
                 self.lcd.write_voice_frame(row1, voice_dots)
