@@ -212,7 +212,7 @@ def _candidate_paths(root):
     return islice(root.glob(PREFIX + "*.json"), MAX_SCAN)
 
 
-def _owned_notices(root, now):
+def _owned_notices(root, now, *, since=None):
     """Under the shared lock, prune only validated, unchanged expired notices."""
     active = 0
     removed = 0
@@ -233,6 +233,8 @@ def _owned_notices(root, now):
             if expiry > now:
                 active += 1
                 continue
+            if since is not None and expiry < since:
+                continue
             if generation_for_stat(path, path.lstat()) == generation:
                 path.unlink()
                 removed += 1
@@ -252,14 +254,14 @@ def _record(raw):
     return valid_notice(record["notice"]), expiry
 
 
-def prune_expired(lock_dirs, *, now=None):
+def prune_expired(lock_dirs, *, now=None, since=None):
     """Best-effort maintenance; never emit audio or delete unrecognized files."""
     now = now or datetime.now(timezone.utc)
     removed = 0
     for root in map(Path, lock_dirs):
         try:
             with _store_lock(root, blocking=False):
-                removed += _owned_notices(root, now)[1]
+                removed += _owned_notices(root, now, since=since)[1]
         except OSError:
             # A missing, unowned, shared, or busy store remains untouched.
             continue

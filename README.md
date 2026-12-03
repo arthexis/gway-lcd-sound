@@ -325,3 +325,7 @@ nonblocking cleanup. It only deletes owned, validated, unchanged expired
 records in owner-managed directories that other users cannot write. It does
 not touch legacy lockfiles, Reports pages, symlinks, malformed records or
 in-flight publications. The producer-side store uses the same cleanup lock.
+For a rollout that must preserve already-expired files, set
+`LCD_NOTICE_PRUNE_SINCE` to the rollout's ISO timestamp with timezone. The
+periodic runner then prunes only notices expiring at or after that cutoff;
+the publisher's existing expiry sweep is unchanged.

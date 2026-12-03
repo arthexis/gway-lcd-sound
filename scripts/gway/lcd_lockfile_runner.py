@@ -520,7 +520,7 @@ class Runner:
         if (getattr(self.args, "prune_expired_notices", False)
                 and not self.args.dry_run and monotonic >= self.next_notice_maintenance):
             self.next_notice_maintenance = monotonic + MAINTENANCE_INTERVAL
-            prune_expired(self.lock_dirs, now=now)
+            prune_expired(self.lock_dirs, now=now, since=getattr(self.args, 'notice_prune_since', None))
 
     def run_once(self) -> int:
         now = now_utc()
@@ -772,6 +772,16 @@ def parse_lock_dirs(values: list[str] | None) -> list[Path]:
     return [Path(raw).expanduser() for raw in raw_values]
 
 
+def notice_prune_cutoff(value):
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            raise ValueError
+        return parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        raise argparse.ArgumentTypeError("notice prune cutoff must be an ISO timestamp with timezone") from None
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Standalone lockfile-driven LCD1602 runner.")
     parser.add_argument("--lock-dir", action="append", default=None, help="Directory containing lcd-* lockfiles; may be repeated.")
@@ -787,6 +797,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--prune-expired-notices", action="store_true",
                         default=os.environ.get("LCD_PRUNE_EXPIRED_NOTICES") == "1",
                         help="Remove validated expired notices from owner-only stores every 15 seconds.")
+    parser.add_argument("--notice-prune-since", type=notice_prune_cutoff,
+                        default=os.environ.get("LCD_NOTICE_PRUNE_SINCE"),
+                        help="Optional lower bound on expiry timestamps for periodic cleanup.")
     parser.add_argument("--no-hardware", action="store_true", help="Write only the fallback work/history files.")
     parser.add_argument("--stop-embedded", action="store_true", help="Stop embedded apps.screens.lcd_screen.runner processes owned by this user.")
     parser.add_argument("--once", action="store_true", help="Render one frame and exit.")

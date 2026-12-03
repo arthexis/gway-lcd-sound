@@ -233,3 +233,13 @@ def test_expired_records_cannot_hide_active_notices_at_read_limit(tmp_path):
         "schema": 1, "notice": live, "expires_at": (NOW + timedelta(seconds=30)).isoformat(),
     }))
     assert [item[2] for item in read_notices([tmp_path], now=NOW + timedelta(seconds=7))] == [live]
+
+
+def test_periodic_opt_in_cutoff_leaves_historical_records_intact(tmp_path):
+    from lcd_engine.notifications import prune_expired
+
+    historic = store_notice(tmp_path, agent(expires_in=5), now=NOW)
+    newer = store_notice(tmp_path, fleet(expires_in=15), now=NOW)
+    assert prune_expired([tmp_path], now=NOW + timedelta(seconds=20),
+                         since=NOW + timedelta(seconds=10)) == 1
+    assert historic.exists() and not newer.exists()
