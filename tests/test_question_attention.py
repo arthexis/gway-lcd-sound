@@ -119,3 +119,29 @@ def test_async_has_no_two_minute_cutoff(tmp_path, monkeypatch):
     alert.run_async("start-async", tmp_path, {"session_id": "s", "turn_id": "t",
                     "tool_use_id": "call", "tool_input": {"questions": [{}]}})
     assert cues[-1] > 125
+
+
+def test_dismiss_obsolete_call_stops_only_matching_alert(tmp_path, monkeypatch):
+    monkeypatch.setattr(alert, "play_cue", lambda: None)
+    def start(call):
+        event = {"session_id": "s", "turn_id": "t", "tool_use_id": call,
+                 "tool_input": {"questions": [{}]}}
+        worker = threading.Thread(target=alert.run_async, args=("start-async", tmp_path, event),
+                                  kwargs={"interval": .02}, daemon=True)
+        worker.start()
+        return worker
+    first, other = start("obsolete"), start("still-relevant")
+    alert.dismiss_async(tmp_path, "obsolete")
+    first.join(timeout=1)
+    assert not first.is_alive()
+    assert other.is_alive()
+    alert.dismiss_async(tmp_path, "still-relevant")
+    other.join(timeout=1)
+    assert not other.is_alive()
+
+
+def test_dismiss_before_start_is_not_lost(tmp_path, monkeypatch):
+    monkeypatch.setattr(alert, "play_cue", lambda: (_ for _ in ()).throw(AssertionError()))
+    alert.dismiss_async(tmp_path, "call")
+    alert.run_async("start-async", tmp_path, {"session_id": "s", "turn_id": "t",
+                    "tool_use_id": "call", "tool_input": {"questions": [{}]}})
