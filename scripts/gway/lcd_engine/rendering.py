@@ -12,12 +12,17 @@ def clean_line(text: object, *, limit: int = 64) -> str:
     return value[:limit]
 
 
-def scroll_segment(text: str, step: int) -> str:
+def scroll_segment(text: str, step: int, *, width: int = COLUMNS) -> str:
     clean = clean_line(text)
-    if len(clean) <= COLUMNS:
-        return clean.ljust(COLUMNS)
+    if len(clean) <= width:
+        return clean.ljust(width)
     padded = f"{clean}   "
-    span = max(len(padded) - COLUMNS + 1, 1)
+    span = max(len(padded) - width + 1, 1)
     index = step % span
-    return padded[index : index + COLUMNS].ljust(COLUMNS)
+    return padded[index : index + width].ljust(width)
+
+
+def modal_row(text: str, step: int) -> str:
+    """Reserve one visible cell to identify an owned interaction screen."""
+    return ">" + scroll_segment(text, step, width=COLUMNS - 1)
 
