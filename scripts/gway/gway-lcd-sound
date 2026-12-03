@@ -11,6 +11,7 @@ Commands:
   lcd status                   Inspect LCD overlay (read-only).
   lcd interactive status       Inspect local GPIO/modal broker.
   lcd interactive publish JSON Post a local interactive notification.
+  lcd operator-requests [OPTIONS] Run opt-in operator question alert/reply client.
   lcd show LINE1 [LINE2]       Display a temporary LCD overlay.
   lcd clear                    Clear only the owned overlay.\n  lcd notice JSON              Post one typed operational notice.
   sound status [--json]        Inspect mute state (read-only).
@@ -46,6 +47,7 @@ command="${1:-}"
 case "$command" in
   lcd)
     case "${2:-}" in
+      operator-requests) shift 2; exec python3 "$script_dir/lcd_operator_requests.py" "$@" ;;
       interactive) shift 2; exec python3 "$script_dir/lcd_interaction_client.py" "$@" ;;
       status|show|clear|reports|notice) shift; exec python3 "$script_dir/route_send.py" lcd "$@" ;;
       monitor) ;;
