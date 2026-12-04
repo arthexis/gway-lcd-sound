@@ -98,3 +98,5 @@ opt-in still controls physical submission. Explicit private responder
 configurations remain supported for independently trusted consoles; never
 copy credentials between roles. A malformed or missing explicit config
 does not fall back to the local identity.
+
+AgentOps base screen (P4.2) reads optional redacted native_wait metadata from the existing status refresh, with generation and expiry validation. The screen is passive: it never publishes another question modal or plays a cue, and never treats a sent reply as confirmed. The existing authenticated operator-request notifier owns alerts and answers. Old AgentOps status remains supported.

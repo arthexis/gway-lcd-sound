@@ -194,3 +194,23 @@ def test_runner_adds_one_frame_and_preserves_short_action(tmp_path):
     r.order_index = r.order.index("agentops")
     screen = r.interaction_screen(r.current_payload(NOW), "normal")
     assert screen.action == START and screen.dismissible and screen.kind == "normal"
+
+
+def test_native_wait_is_passive_redacted_and_deduplicated():
+    from lcd_engine.agentops import native_wait_label
+    wait={"generation":2,"sequence":1,"request_count":2,"state":"waiting",
+          "updated_at":NOW.isoformat(),"expires_at":(NOW+timedelta(minutes=10)).isoformat(),
+          "delivery_confirmed":False,"question":"PRIVATE"}
+    doc=data(2)
+    row={"issue":"owner/repo#1","at":NOW.isoformat(),"native_wait":wait,
+         "progress":{"freshness":"fresh","phase":"waiting_for_operator"}}
+    doc["admission"]["reservations"]=[row,dict(row)]
+    frames=[frame(doc,i,now=NOW).line2 for i in range(5)]
+    assert frames.count("Question pending")==1 and "Awaiting reply" not in frames
+    assert not any("PRIVATE" in line for line in frames)
+    assert native_wait_label(wait,NOW+timedelta(minutes=11))=="Reply expired?"
+    assert native_wait_label({**wait,"state":"reply_pending"},NOW)=="Reply uncertain"
+    assert native_wait_label({**wait,"state":"reply_sent"},NOW)=="Reply sent?"
+    assert native_wait_label({**wait,"state":"resolved"},NOW)=="Reply unknown"
+    assert native_wait_label({**wait,"state":"resolved","delivery_confirmed":True},NOW)=="Reply confirmed"
+    assert native_wait_label({**wait,"generation":999},NOW)=="Reply unknown"

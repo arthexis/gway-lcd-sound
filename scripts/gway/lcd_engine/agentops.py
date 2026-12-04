@@ -30,6 +30,38 @@ def budget_percent(window, now):
     return "?"
 
 
+def native_wait_label(wait, now):
+    """Redacted snapshot only; the operator-request notifier owns sound/modal."""
+    if not isinstance(wait, dict):
+        return "Reply unknown"
+    state = wait.get("state")
+    if state == "unavailable":
+        return "Reply unknown"
+    generation, sequence, count = (wait.get(k) for k in ("generation", "sequence", "request_count"))
+    try:
+        if (type(generation) is not int or not 0 <= generation <= 256
+                or type(sequence) is not int or not 1 <= sequence <= 128
+                or type(count) is not int or not 1 <= count <= 4
+                or type(wait.get("delivery_confirmed")) is not bool):
+            return "Reply unknown"
+        updated = datetime.fromisoformat(wait["updated_at"].replace("Z", "+00:00"))
+        expires = datetime.fromisoformat(wait["expires_at"].replace("Z", "+00:00"))
+        if updated.tzinfo is None or expires.tzinfo is None or updated > now:
+            return "Reply unknown"
+        if state == "waiting" and now >= expires:
+            return "Reply expired?"
+        if state == "resolved":
+            return "Reply confirmed" if wait["delivery_confirmed"] else "Reply unknown"
+        if wait["delivery_confirmed"] and state != "turn_ended":
+            return "Reply unknown"
+        return {"waiting": "Question pending", "reply_pending": "Reply uncertain",
+                "reply_sent": "Reply sent?",
+                "abandoned": "Wait abandoned", "expired_unconfirmed": "Reply expired?",
+                "turn_ended": "Turn ended"}.get(state, "Reply unknown")
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return "Reply unknown"
+
+
 def frame(data, index=0, *, now=None, feedback=None):
     now = now or datetime.now(timezone.utc)
     admission = data.get("admission", {}) if isinstance(data, dict) else {}
@@ -50,12 +82,25 @@ def frame(data, index=0, *, now=None, feedback=None):
                 +" W:"+budget_percent(budget.get("weekly", {}), now))
     reservations = admission.get("reservations")
     if isinstance(reservations, list):
+        seen = set()
         for reservation in reservations[:min(count, 3)]:
             if not isinstance(reservation, dict):
                 continue
             issue = reservation.get("issue")
+            at = reservation.get("at")
+            if isinstance(issue, str) and isinstance(at, str):
+                try:
+                    identity = (issue.casefold(), datetime.fromisoformat(at.replace("Z", "+00:00")))
+                    if identity[1].tzinfo is None or identity in seen:
+                        continue
+                    seen.add(identity)
+                except ValueError:
+                    continue
             if isinstance(issue, str) and "/" in issue:
                 rows.append(issue.split("/", 1)[1][:16])
+            if "native_wait" in reservation:
+                rows.append(native_wait_label(reservation["native_wait"], now))
+                continue
             phase = reservation.get("progress")
             if isinstance(phase, dict) and phase.get("freshness") == "fresh":
                 label = {"executing": "Agent executing", "waiting_for_operator": "Awaiting reply", "provisioning": "Agent preparing",
