@@ -214,3 +214,11 @@ def test_native_wait_is_passive_redacted_and_deduplicated():
     assert native_wait_label({**wait,"state":"resolved"},NOW)=="Reply unknown"
     assert native_wait_label({**wait,"state":"resolved","delivery_confirmed":True},NOW)=="Reply confirmed"
     assert native_wait_label({**wait,"generation":999},NOW)=="Reply unknown"
+
+
+def test_shared_native_wait_contract():
+    from lcd_engine.agentops import native_wait_label
+    cases=json.loads((Path(__file__).parent/'fixtures/native_wait_contract.json').read_text())
+    now=datetime(2026,12,4,4,tzinfo=timezone.utc)
+    for case in cases:
+        assert native_wait_label(case['wait'],now+timedelta(seconds=case['offset']))==case['lcd']
