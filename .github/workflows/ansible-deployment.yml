@@ -23,6 +23,8 @@ jobs:
         env:
           ANSIBLE_ROLES_PATH: ${{ github.workspace }}/ansible/roles
         run: ansible-playbook ansible/playbooks/install.yml -i localhost, -c local --syntax-check
+      - name: Validate optional MIDI provisioning syntax without execution
+        run: ansible-playbook ansible/playbooks/music-audio.yml -i localhost, -c local --syntax-check
       - name: Validate opt-in MCP playbooks syntax without execution
         run: |
           ansible-playbook ansible/playbooks/stage-mcp-release.yml -i localhost, -c local --syntax-check
