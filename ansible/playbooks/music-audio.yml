@@ -21,6 +21,36 @@
         policy_rc_d: 101
         update_cache: false
 
+    # The renderer launches fluidsynth -ni -F directly. The Debian package
+    # also enables a global user daemon, which keeps the audio graph awake.
+    - name: Inspect global FluidSynth user-service enablement
+      become: true
+      ansible.builtin.command:
+        argv: [systemctl, --global, is-enabled, fluidsynth.service]
+      register: gway_fluidsynth_enablement
+      changed_when: false
+      check_mode: false
+      failed_when: >-
+        gway_fluidsynth_enablement.rc not in [0, 1] or
+        gway_fluidsynth_enablement.stdout | trim not in ['enabled', 'disabled']
+
+    - name: Disable global FluidSynth user-service autostart
+      become: true
+      ansible.builtin.command:
+        argv: [systemctl, --global, disable, fluidsynth.service]
+      when: gway_fluidsynth_enablement.stdout | trim == 'enabled'
+
+    - name: Verify FluidSynth remains available on demand only
+      become: true
+      ansible.builtin.command:
+        argv: [systemctl, --global, is-enabled, fluidsynth.service]
+      register: gway_fluidsynth_disabled
+      changed_when: false
+      failed_when: >-
+        gway_fluidsynth_disabled.rc != 1 or
+        gway_fluidsynth_disabled.stdout | trim != 'disabled'
+      when: not ansible_check_mode
+
     - name: Verify FluidSynth executable
       ansible.builtin.command:
         argv: [fluidsynth, --version]
