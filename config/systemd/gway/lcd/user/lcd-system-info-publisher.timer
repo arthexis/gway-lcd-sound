@@ -3,6 +3,7 @@ Description=Refresh standalone LCD system information frames
 
 [Timer]
 OnBootSec=20s
+OnActiveSec=30s
 OnUnitActiveSec=30s
 AccuracySec=5s
 Persistent=true
