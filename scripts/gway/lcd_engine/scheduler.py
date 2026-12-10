@@ -51,7 +51,7 @@ class Scheduler:
             payload=payload,
             source=source,
             scroll_step=self.scroll_step,
-            advance_normal=source == "normal" and elapsed >= self.rotation_seconds,
+            advance_normal=source == "normal" and elapsed >= (payload.hold_seconds if payload.hold_seconds is not None else self.rotation_seconds),
             advance_event=source == "event" and elapsed >= self.event_seconds,
         )
         self.scroll_step += 1

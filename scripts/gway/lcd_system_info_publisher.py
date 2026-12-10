@@ -19,7 +19,12 @@ atomic_write = publishing.atomic_write
 
 
 def build_frames() -> list[Frame]:
-    return formatting.build_frames(collectors.collect_snapshot())
+    path = os.environ.get('LCD_STANDBY_CONFIG')
+    snapshot = collectors.collect_snapshot()
+    if path:
+        from lcd_engine.system_info.standby import load, compile_frames
+        return compile_frames(load(Path(path).expanduser()), snapshot)
+    return formatting.build_frames(snapshot)
 
 
 def publish(lock_dir: Path, *, dry_run: bool = False) -> list[Frame]:

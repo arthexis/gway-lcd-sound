@@ -329,3 +329,37 @@ For a rollout that must preserve already-expired files, set
 `LCD_NOTICE_PRUNE_SINCE` to the rollout's ISO timestamp with timezone. The
 periodic runner then prunes only notices expiring at or after that cutoff;
 the publisher's existing expiry sweep is unchanged.
+
+### Optional named standby screens
+
+Set `LCD_STANDBY_CONFIG` for the existing system-info publisher to a local TOML
+file (Python 3.11+). Without it the original frames, lockfiles and timing are
+unchanged. Example:
+
+```toml
+[standby]
+rotation = ["identity", "net"]
+hold = 10
+[standby.screens.identity]
+hi = "[device.hostname]"
+lo = "RAM [device.memory:percent|?]%"
+priority = 100
+hold = 8
+```
+
+Use `rotation` (or `order`) for explicit order, or omit both for priority
+order among custom screens. Built-in frames may be selected by name.
+`requires` accepts observed provider names (device, network, arthexis,
+host, net, wifi, health, disk, power, deployments, logs); these describe
+snapshot availability, not installed legacy packages. No GWay command or
+arbitrary Sigil evaluation occurs. Allowed substitutions are hostname,
+device.hostname, device.uptime, device.memory:percent, device.load,
+device.disk:used-percent, device.errors, device.warnings,
+device.error-source, network.ip, network.interface, arthexis.node-role.
+Missing values use the optional `|fallback` or question mark.
+Unknown fields fail validation; unavailable prerequisites skip the screen.
+When no selected frames remain, retain normal built-ins. Per-frame holds
+(1–300 seconds) apply only to normal rotation. Existing notifications,
+modal interaction, AgentOps and hardware ownership remain authoritative.
+The retired raw-I2C CLI is not reintroduced; use the release-owned LCD
+overlay for writes and existing driver configuration for hardware selection.

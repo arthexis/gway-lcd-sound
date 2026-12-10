@@ -149,3 +149,44 @@ def test_wifi_summary_handles_missing_ap_ssid(monkeypatch):
     monkeypatch.setattr(collectors, "wlan_interfaces", lambda: ["wlan0"])
     monkeypatch.setattr(collectors, "run", lambda argv, timeout: "type AP\n" if argv[-1] == "info" else "")
     assert collectors.wifi_summary() == ("WIFI wlan0 AP0", "SSID unavailable")
+
+
+def test_standby_named_frames_and_prerequisites(tmp_path):
+    from scripts.gway.lcd_engine.system_info import standby
+    from scripts.gway.lcd_engine.lockfiles import load_rotation_script
+    from datetime import datetime, timezone
+    config = tmp_path / "screens.toml"
+    config.write_text("""
+[standby]
+hold = 12
+[standby.screens.identity]
+hi = "[device.hostname]"
+lo = "RAM [device.memory:percent|?]%"
+priority = 200
+[standby.screens.net]
+hi = "IP [network.ip]"
+requires = ["network"]
+priority = 100
+hold = 4
+""")
+    frames = standby.compile_frames(standby.load(config), sample())
+    assert [(f.key, f.hold_seconds) for f in frames] == [("net", 4), ("identity", 12)]
+    assert frames[1].line2 == "RAM 38%"
+    offline = standby.compile_frames(standby.load(config), sample(ip_addr="", ram_pct=None))
+    assert [f.key for f in offline] == ["identity"]
+    assert offline[0].line2 == "RAM ?%"
+    publishing.publish(tmp_path, frames=frames)
+    loaded = load_rotation_script([tmp_path], now=datetime.now(timezone.utc))
+    assert [p.hold_seconds for p in loaded] == [4, 12]
+    assert loaded[1].line1 == "gway-001"
+
+
+def test_standby_rejects_invalid_config_and_falls_back():
+    import pytest
+    from scripts.gway.lcd_engine.system_info import standby
+    for entry in ({"hold": float("nan")}, {"requires": ["unknown"]},
+                  {"hi": "[shell.run]"}, {"hi": "x", "priority": True}):
+        with pytest.raises(ValueError):
+            standby.compile_frames({"screens": {"bad": entry}}, sample())
+    config = {"screens": {"net": {"hi": "online", "requires": ["network"]}}}
+    assert standby.compile_frames(config, sample(ip_addr="")) == formatting.build_frames(sample(ip_addr=""))
