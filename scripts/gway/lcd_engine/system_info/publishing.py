@@ -21,6 +21,8 @@ def render_rotation_script(frames: list[Frame]) -> str:
     ]
     for frame in frames:
         lines.append(f'# {frame.key}')
+        if frame.hold_seconds is not None:
+            lines.append(f'# standby-hold {frame.hold_seconds:g}')
         lines.append(f'frame "{quote_frame_line(frame.line1)}" "{quote_frame_line(frame.line2)}"')
     return "\n".join(lines) + "\n"
 
@@ -43,7 +45,7 @@ def publish(lock_dir: Path, *, frames: list[Frame], dry_run: bool = False) -> li
             {
                 "updated_at": datetime.now(timezone.utc).isoformat(),
                 "frame_count": len(frames),
-                "frames": [frame.__dict__ for frame in frames],
+                "frames": [{k: v for k, v in frame.__dict__.items() if k != "hold_seconds" or v is not None} for frame in frames],
             },
             indent=2,
             sort_keys=True,

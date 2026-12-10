@@ -6,6 +6,7 @@ class Frame:
     key: str
     line1: str
     line2: str
+    hold_seconds: float | None = None
 
 @dataclass(frozen=True)
 class Snapshot:

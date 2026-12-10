@@ -14,6 +14,7 @@ class Payload:
     source: Path | None = None
     generation: str | None = field(default=None, compare=False)
     rotation_key: str | None = field(default=None, compare=False)
+    hold_seconds: float | None = None
 
     @property
     def has_text(self) -> bool:

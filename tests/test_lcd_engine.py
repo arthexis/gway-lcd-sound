@@ -68,3 +68,14 @@ def test_expired_runner_does_not_override_live_event():
                          event=warning, normal=Payload("Idle", "", "normal"))
     assert choice.payload is warning
     assert choice.source == "event"
+
+
+def test_standby_hold_does_not_change_event_timing():
+    engine = Scheduler(rotation_seconds=10, event_seconds=3)
+    now = datetime(2026, 10, 8, tzinfo=timezone.utc)
+    normal = Payload("Named", "Screen", "script", hold_seconds=4)
+    event = Payload("Alert", "Now", "event", hold_seconds=40)
+    assert not engine.tick(now=now, monotonic=0, runner=None, event=None, normal=normal).advance_normal
+    assert engine.tick(now=now, monotonic=4, runner=None, event=None, normal=normal).advance_normal
+    assert not engine.tick(now=now, monotonic=5, runner=None, event=event, normal=normal).advance_event
+    assert engine.tick(now=now, monotonic=8, runner=None, event=event, normal=normal).advance_event
