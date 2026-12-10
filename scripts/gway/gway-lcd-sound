@@ -14,6 +14,9 @@ Commands:
   lcd operator-requests [OPTIONS] Run opt-in operator question alert/reply client.
   lcd show LINE1 [LINE2]       Display a temporary LCD overlay.
   lcd clear                    Clear only the owned overlay.\n  lcd notice JSON              Post one typed operational notice.
+  sound sources|recordings     Inspect local audio sources or private archive.
+  sound record --source NAME --seconds N  Explicit finite local recording.
+  sound sounds                 List canonical local earcons.
   sound status [--json]        Inspect mute state (read-only).
   sound play NAME [OPTIONS]    Play a named sound.
   sound play --sequence JSON [--dry-run]  Preview or play one-shot tones.
@@ -62,6 +65,8 @@ case "$command" in
     [[ $# -ge 2 ]] || { usage >&2; exit 64; }
     shift
     case "$1" in
+      sources|recordings|record) exec python3 "$script_dir/sound_capture.py" "$@" ;;
+      sounds) shift; [[ $# == 0 ]] || { usage >&2; exit 64; }; exec "$script_dir/sound.sh" list ;;
       status) shift; exec python3 "$script_dir/route_send.py" sound status "$@" ;;
       play)
         shift
