@@ -69,9 +69,10 @@ def async_reply_ids(prompt: object) -> list[tuple[str, int | None]]:
 
 
 def play_cue() -> None:
+    player = Path(__file__).resolve().with_name("sound.sh")
     try:
-        subprocess.run(["/usr/local/bin/sound", "--event", "PermissionRequest",
-                        "--source", "codex"], stdin=subprocess.DEVNULL,
+        subprocess.run([str(player), "--event", "PermissionRequest",
+                        "--source", "codex", "--backend", "gpio"], stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        timeout=10, check=False)
     except (OSError, subprocess.SubprocessError):

@@ -10,6 +10,15 @@ alert = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(alert)
 
 
+def test_question_cue_uses_managed_gpio_player(monkeypatch):
+    calls = []
+    monkeypatch.setattr(alert.subprocess, "run", lambda command, **kwargs: calls.append(command))
+    alert.play_cue()
+    assert calls == [[str(SOURCE.resolve().with_name("sound.sh")), "--event",
+                      "PermissionRequest", "--source", "codex", "--backend", "gpio"]]
+    assert Path(calls[0][0]).is_file()
+
+
 def test_repeats_until_matching_completion(tmp_path, monkeypatch):
     cues = []
     monkeypatch.setattr(alert.subprocess, "run", lambda *a, **k: cues.append(1))
