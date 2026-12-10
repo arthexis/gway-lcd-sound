@@ -363,3 +363,41 @@ When no selected frames remain, retain normal built-ins. Per-frame holds
 modal interaction, AgentOps and hardware ownership remain authoritative.
 The retired raw-I2C CLI is not reintroduced; use the release-owned LCD
 overlay for writes and existing driver configuration for hardware selection.
+
+### Explicit local audio inspection and recording
+
+The canonical sound CLI provides `sound sounds` for built-in earcons,
+including `noise` and the compatibility alias `alert` (attention, unless
+a custom sound of that name exists). Use `gway-piano.py` and the existing
+SQLite sound/event catalogue for custom patterns. The old independent
+playback engine is not installed.
+
+Local-only commands (not routed or exposed through MCP):
+
+```sh
+gway-lcd-sound sound sounds
+gway-lcd-sound sound sources
+gway-lcd-sound sound recordings
+gway-lcd-sound sound record --source SOURCE --seconds 5 --name inspection
+gway-lcd-sound sound play --file /absolute/path/inspection.wav --backend audio --dry-run
+```
+
+Recording requires explicit selection of a non-monitor source and duration
+(1–60 seconds), with `pactl`, `parec` and GNU `timeout` available.
+It is foreground, bounded and serialized, not an automatic or remote
+recording service. No process ID is persisted or accepted as a signal target.
+The recording directory is owner-only (0700) at
+`~/.local/share/gway-lcd-sound/recordings`, files are 0600, and enumeration
+is bounded. The source list distinguishes unavailable (null) from empty ([]).
+The recording archive is independent of Jabra rolling capture; no change
+to Jabra noise policy or lifecycle. No automatic retention or upload.
+Record only with appropriate permission.
+
+WAV playback uses the existing local-file route policy, mute, shared music
+lock and owned child-process cleanup. It validates regular non-symlink
+16-bit PCM WAV files (8–48 kHz, mono/stereo, up to 60 seconds / 12 MiB),
+scales volume and plays a private snapshot. MIDI and RTTTL behavior is
+unchanged. Use explicit file paths rather than implicit shared-directory
+lookup. Compressed arbitrary media, unbounded background recordings and
+cross-invocation stop-by-PID are intentionally not migrated.
+Existing playback and capture files in legacy directories are not moved.

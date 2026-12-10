@@ -16,7 +16,13 @@ file_mode=0
 for arg in "$@"; do
   if [[ "$arg" == "--file" || "$arg" == --file=* ]]; then file_mode=1; break; fi
 done
-if [[ "$file_mode" == 0 ]]; then trap cleanup_gpio EXIT; fi
+# Listing and previews must not touch GPIO, including the EXIT cleanup.
+read_only=0
+if [[ "$#" == 0 || "${1:-}" == "list" || "${1:-}" == "ls" ]]; then read_only=1; fi
+for arg in "$@"; do
+  case "$arg" in --dry-run|--resolve|--list-motifs|--help|-h) read_only=1 ;; esac
+done
+if [[ "$file_mode" == 0 && "$read_only" == 0 ]]; then trap cleanup_gpio EXIT; fi
 
 if [[ "${1:-}" == "mute" || "${1:-}" == "unmute" || "${1:-}" == "toggle" ]]; then
   if [[ "${2:-}" == "--json" ]]; then
@@ -755,6 +761,7 @@ def play_within(name, args, callback, motif=None):
 def list_sounds():
     for name in PATTERNS:
         print(f"{name:<9} {DESCRIPTIONS[name]}")
+    print("alert     alias for attention (unless custom)")
 
 
 def build_parser():
@@ -769,7 +776,7 @@ def build_parser():
         help="sound name, list, all, or test",
     )
     parser.add_argument("--pattern-json", help="Internal: preview a validated JSON pattern without saving")
-    parser.add_argument("--file", help="Local MIDI or RTTTL music file")
+    parser.add_argument("--file", help="Local MIDI, RTTTL or bounded PCM WAV file")
     parser.add_argument("--track", type=int, help="Zero-based MIDI track (GPIO only)")
     parser.add_argument("--tempo", type=float, help="Playback speed multiplier (0.25-4)")
     parser.add_argument("--sequence", help="One-shot gway-piano-v1 JSON composition; never persisted")
@@ -859,6 +866,27 @@ def music_main(parser, args):
         parser.error("--file cannot be combined with other sound selection, cooldown or repeat")
     backend = "gpio" if args.backend == "auto" else args.backend
     try:
+        if args.file.lower().endswith(".wav"):
+            from sound_engine.wav_file import load, render
+            if backend != "audio" or args.track is not None or args.tempo is not None:
+                raise ValueError("WAV requires --backend audio, without track or tempo")
+            pcm = load(args.file)
+            if args.dry_run:
+                print(json.dumps({"format": "wav", "backend": "audio",
+                                  "seconds": pcm.seconds}, sort_keys=True))
+                return 0
+            if playback_muted() or args.volume <= 0:
+                return 0
+            with playback_lock("music-playback", timeout=0):
+                with tempfile.TemporaryDirectory(prefix="gway-wav-") as directory:
+                    target = os.path.join(directory, "audio.wav")
+                    render(pcm, target, args.volume)
+                    for backend_name, command in audio_commands(target, args.device):
+                        status = run_music_process(command, playback_muted, pcm.seconds + 10,
+                                                   env=audio_env())
+                        if status is None or status == 0:
+                            return 0
+                    raise RuntimeError("no audio player succeeded")
         music = load_music(args.file, args.track, 1.0 if args.tempo is None else args.tempo)
         if backend == "audio" and music.kind == "midi" and (args.track is not None or args.tempo not in (None, 1.0)):
             raise ValueError("MIDI audio requires full file at original tempo")
@@ -1001,6 +1029,8 @@ def main(argv):
         return 0
     with event_database(args.event_db) as db:
         custom = custom_pattern(requested, db)
+    if requested == "alert" and custom is None:
+        requested = "attention"
     if requested not in PATTERNS and custom is None:
         parser.error(f"unknown sound: {requested}")
     def play_direct():

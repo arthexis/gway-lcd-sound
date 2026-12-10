@@ -53,3 +53,9 @@ def test_button_cues_are_listed_and_playable(tmp_path):
     for name in ("button", "button-long", "button-cancel"):
         assert name in names
         assert cli(tmp_path, "sound.sh", name, "--dry-run").returncode == 0
+
+
+def test_alert_alias_and_catalogue(tmp_path):
+    listing = cli(tmp_path, "sound.sh", "list")
+    assert "alert" in listing.stdout and "noise" in listing.stdout
+    assert cli(tmp_path, "sound.sh", "alert", "--dry-run").returncode == 0
