@@ -51,3 +51,13 @@ def test_actions_runner_sound_dropin_nonfatal_and_bounded():
     assert "ExecStartPost=-/usr/bin/timeout 2 /usr/local/bin/sound --event started --source github-actions" in content
     assert "ExecStopPost=-/usr/bin/timeout 2 /usr/local/bin/sound --event stopped --source github-actions" in content
     assert "codex-sound-hook" not in content
+
+
+def test_lcd_renderer_does_not_order_after_its_boot_target():
+    unit = ROOT / "config/systemd/gway/lcd/user/lcd-lockfile.service"
+    lines = unit.read_text(encoding="utf-8").splitlines()
+
+    assert "WantedBy=default.target" in lines
+    for line in lines:
+        if line.startswith("After="):
+            assert "default.target" not in line.partition("=")[2].split()
