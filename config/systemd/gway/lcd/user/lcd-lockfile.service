@@ -1,6 +1,5 @@
 [Unit]
 Description=Standalone lockfile-driven LCD service
-After=default.target
 
 [Service]
 Type=simple
