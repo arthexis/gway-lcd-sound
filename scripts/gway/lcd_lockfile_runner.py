@@ -68,6 +68,8 @@ HISTORY_MAX_BYTES = 2 * 1024 * 1024
 HISTORY_RETAIN_ENTRIES = 10_000
 
 DEFAULT_ORDER = ("high", "low", "stats", "clock")
+# Legacy process discovery is independent of frame and button timing.
+EMBEDDED_CHECK_INTERVAL = 5.0
 
 
 STOP = False
@@ -218,6 +220,7 @@ class Runner:
         self.lock_dirs = [Path(path).expanduser() for path in args.lock_dir]
         self.lock_dirs = list(dict.fromkeys(self.lock_dirs))
         self.next_notice_maintenance = 0.0
+        self.next_embedded_check = None
         self.channels: dict[str, ChannelState] = {}
         self.order: tuple[str, ...] = DEFAULT_ORDER
         self.order_index = 0
@@ -241,7 +244,7 @@ class Runner:
             self.write_pid(lock_dir)
         self.install_signal_handlers()
         if self.args.stop_embedded:
-            self.stop_embedded_lcd_runner()
+            self.stop_embedded_if_due()
         if not self.args.no_hardware:
             self.ensure_lcd(force=True)
         log("runner-start", lock_dirs=[str(path) for path in self.lock_dirs])
@@ -274,6 +277,14 @@ class Runner:
                     pid_file.unlink()
             except OSError:
                 pass
+
+    def stop_embedded_if_due(self) -> None:
+        now = time.monotonic()
+        if self.next_embedded_check is not None and now < self.next_embedded_check:
+            return
+        # Establish the next check before invoking the process scanner.
+        self.next_embedded_check = now + EMBEDDED_CHECK_INTERVAL
+        self.stop_embedded_lcd_runner()
 
     def stop_embedded_lcd_runner(self) -> None:
         try:
@@ -716,7 +727,7 @@ class Runner:
                         self.wait_frame()
                         continue
                 if self.args.stop_embedded:
-                    self.stop_embedded_lcd_runner()
+                    self.stop_embedded_if_due()
                 now = now_utc()
                 self.load_channels(now)
                 self.configure_order()
