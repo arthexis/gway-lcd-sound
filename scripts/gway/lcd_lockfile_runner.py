@@ -26,7 +26,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lcd_engine.model import Payload, EventPayload, ChannelState
 from lcd_engine.rendering import clean_line, modal_row, scroll_segment
-from lcd_engine.scheduler import Scheduler
+from lcd_engine.scheduler import Scheduler, Selection
 from lcd_engine.interaction_host import Broker, Screen, load_registry, socket_path
 from lcd_engine.reports import current_payload as reports_payload
 from lcd_engine.notifications import (
@@ -184,6 +184,34 @@ def clock_payload() -> Payload:
         line2=local_now.strftime("%Y-%m-%d %a"),
         label="clock",
     )
+
+
+def rank_scheduler_payloads(
+    *, runner: Payload | None, event: Payload | None, notice: Payload | None,
+    app: Payload | None, app_priority: int | None, reports: Payload | None,
+) -> tuple[Payload | None, Payload | None, bool]:
+    """Rank the two scheduler slots and identify alerts that suppress voice."""
+    urgent = notice if notice and notice.label in ("notice-critical", "notice-error") else None
+    minor = notice if notice and not urgent else None
+    app_urgent = app if app_priority is not None and app_priority <= 1 else None
+    app_minor = app if not app_urgent else None
+    return (urgent or app_urgent or runner,
+            event or app_minor or minor or reports,
+            bool(urgent or app_urgent))
+
+
+def select_display(
+    choice: Selection, *, warning: Payload | None, voice_active: bool,
+    urgent: bool, app: Payload | None,
+) -> tuple[Payload | None, str, int]:
+    """Choose the post-tick frame; a voice selection has no ordinary payload."""
+    if voice_active and not warning and not urgent:
+        return None, "voice", 0
+    shown = warning or choice.payload
+    source = ("warning" if warning else shown.label if shown.label.startswith("notice-")
+              else "interactive" if shown is app else "reports" if shown.label == "reports"
+              else choice.source)
+    return shown, source, 0 if warning else choice.scroll_step
 
 
 class Runner:
@@ -719,24 +747,26 @@ class Runner:
                 monotonic = time.monotonic()
                 notice = notice_payload(self.lock_dirs, now=now, monotonic=monotonic,
                                         excluded=self.dismissed)
-                urgent = notice if notice and notice.label in ("notice-critical", "notice-error") else None
-                minor = notice if notice and not urgent else None
                 reports = reports_payload(self.lock_dirs, now=now, monotonic=monotonic,
                                           offset=self.reports_offset) if not runner and not event else None
                 message = broker.selected_message() if broker else None
                 app = (Payload(*message.screen.lines, label="interactive",
                                generation=message.screen.key) if message else None)
-                app_urgent = app if message and message.priority <= 1 else None
-                app_minor = app if message and not app_urgent else None
+                ranked_runner, ranked_event, urgent = rank_scheduler_payloads(
+                    runner=runner, event=event_payload, notice=notice, app=app,
+                    app_priority=message.priority if message else None, reports=reports,
+                )
                 choice = scheduler.tick(
                     now=now, monotonic=monotonic,
-                    runner=urgent or app_urgent or runner,
-                    event=event_payload or app_minor or minor or reports,
-                    normal=normal_payload,
+                    runner=ranked_runner, event=ranked_event, normal=normal_payload,
                 )
                 warning = self.undervoltage_payload()
                 voice = read_voice(self.lock_dirs, monotonic)
-                if voice and not warning and not urgent and not app_urgent:
+                shown, source, scroll_step = select_display(
+                    choice, warning=warning, voice_active=bool(voice), urgent=urgent, app=app,
+                )
+                if source == "voice":
+                    assert voice is not None
                     line1 = "CODEX VOICE ON" if voice.mode == "on" else "CODEX VOICE OFF"
                     screen = (Screen("voice:" + voice.mode, (line1, ""), "voice", False,
                                      action=VOICE_STOP if voice.mode == "on" and
@@ -746,11 +776,8 @@ class Runner:
                                             voice_dots=voice.dots if voice.mode == "on" else None)
                     self.wait_frame()
                     continue
-                shown = warning or choice.payload
-                line1, line2 = self.frame_for_payload(shown, 0 if warning else choice.scroll_step)
-                source = ("warning" if warning else shown.label if shown.label.startswith("notice-")
-                          else "interactive" if shown is app else "reports" if shown.label == "reports"
-                          else choice.source)
+                assert shown is not None
+                line1, line2 = self.frame_for_payload(shown, scroll_step)
                 screen = None
                 if broker:
                     screen = message.screen if shown is app else self.interaction_screen(shown, source)
