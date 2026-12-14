@@ -62,7 +62,7 @@ def test_running_priority_and_frame_confirmation(
         take_base_actions=lambda: (), take_shorts=lambda: (),
         modal_screen=lambda: None, frozen=lambda: False,
         selected_message=lambda: message, close=lambda: None,
-        invalidate=invalidations.append, confirm=confirmations.append,
+        invalidate=lambda key=None: invalidations.append(key), confirm=confirmations.append,
     )
     # A real scheduler observes all ticks, including voice and warning frames.
     scheduler_class = m.Scheduler
