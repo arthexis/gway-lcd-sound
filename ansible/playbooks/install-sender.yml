@@ -1,0 +1,12 @@
+---
+- name: Install LCD Sound HTTPS sender without local hardware services
+  hosts: localhost
+  connection: local
+  gather_facts: true
+  vars:
+    gway_lcd_sound_sender_only: true
+    gway_lcd_sound_commands:
+      lcd: gway-lcd-route
+      sound: gway-sound-route
+  roles:
+    - gway_lcd_sound
