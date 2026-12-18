@@ -115,7 +115,7 @@ jobs:
               test ! -f "$HOME/restart-failure" || exit 1
               echo active > "$HOME/renderer-state"
               ;;
-            is-active) grep -qx active "$HOME/renderer-state";;
+            is-active) test ! -f "$HOME/health-failure" && grep -qx active "$HOME/renderer-state";;
             *) exit 99;;
           esac
           EOF
@@ -141,3 +141,28 @@ jobs:
           test "$(wc -l < "$HOME/restarts")" -eq 2
           sh deploy.sh
           test "$(wc -l < "$HOME/restarts")" -eq 2
+          # Use a separate checkout with a distinct commit for a normal upgrade.
+          checkout="$HOME/upgrade-checkout"
+          git clone --quiet --local "$GITHUB_WORKSPACE" "$checkout"
+          git -C "$checkout" checkout --quiet --detach "$(git rev-parse HEAD)"
+          git -C "$checkout" -c user.name=CI -c user.email=ci@example.invalid commit --allow-empty -m 'Test next release'
+          before=$(readlink "$prefix/current")
+          sh "$checkout/deploy.sh"
+          test "$(readlink "$prefix/current")" != "$before"
+          test "$(wc -l < "$HOME/restarts")" -eq 3
+          sh "$checkout/deploy.sh"
+          test "$(wc -l < "$HOME/restarts")" -eq 3
+          # A successful restart without health confirmation must remain pending.
+          touch "$HOME/health-failure"
+          if sh deploy.sh; then exit 1; fi
+          test -f "$prefix/renderer-restart.pending"
+          test "$(wc -l < "$HOME/restarts")" -eq 4
+          rm "$HOME/health-failure"
+          sh deploy.sh
+          test ! -e "$prefix/renderer-restart.pending"
+          test "$(wc -l < "$HOME/restarts")" -eq 5
+          # Sender-only upgrade must not contact the manager even if it fails.
+          rm "$HOME/.config/systemd/user/lcd-lockfile.service"
+          touch "$HOME/bus-failure"
+          sh "$checkout/deploy.sh"
+          test "$(wc -l < "$HOME/restarts")" -eq 5
