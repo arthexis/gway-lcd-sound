@@ -41,7 +41,7 @@
       - >-
         import pathlib,sys;
         sys.path.insert(0,str(pathlib.Path(sys.argv[1]).resolve()));
-        import server_source_route;
+        import lcd_engine.hardware.discovery;
         import lcd_engine.system_info.collectors;
         import sound_engine.events;
         import event_engine.app_observer;
@@ -94,14 +94,14 @@
         path: "{{ gway_lcd_sound_staging.path }}/scripts/deploy/systemd/user"
         state: directory
         mode: "0755"
-      when: gway_lcd_sound_observer_source.stat.exists and not (gway_lcd_sound_sender_only | default(false) | bool)
+      when: gway_lcd_sound_observer_source.stat.exists
 
     - name: Copy observer unit into staging
       ansible.builtin.copy:
         src: "{{ gway_lcd_sound_source }}/scripts/deploy/systemd/user/gway-app-observer.service"
         dest: "{{ gway_lcd_sound_staging.path }}/scripts/deploy/systemd/user/gway-app-observer.service"
         mode: "0644"
-      when: gway_lcd_sound_observer_source.stat.exists and not (gway_lcd_sound_sender_only | default(false) | bool)
+      when: gway_lcd_sound_observer_source.stat.exists
 
     - name: Verify staged imports
       ansible.builtin.command:
@@ -111,7 +111,7 @@
           - >-
             import pathlib,sys;
             sys.path.insert(0,str(pathlib.Path(sys.argv[1]).resolve()));
-            import server_source_route;
+            import lcd_engine.hardware.discovery;
             import lcd_engine.system_info.collectors;
             import sound_engine.events;
             import event_engine.app_observer;
@@ -171,7 +171,7 @@
       - "--notification-mode shadow"
       - "{{ gway_lcd_sound_release }}/scripts/deploy/systemd/user/gway-app-observer.service"
   changed_when: false
-  when: gway_lcd_sound_observer_unit.stat.exists and not (gway_lcd_sound_sender_only | default(false) | bool)
+  when: gway_lcd_sound_observer_unit.stat.exists
 
 - name: Activate SHA-selected release
   ansible.builtin.file:
@@ -195,7 +195,7 @@
     dest: "{{ gway_lcd_sound_unit_dir }}/gway-app-observer.service"
     state: link
     force: true
-  when: gway_lcd_sound_observer_unit.stat.exists and not (gway_lcd_sound_sender_only | default(false) | bool)
+  when: gway_lcd_sound_observer_unit.stat.exists
 
 - name: Verify installed command interfaces
   ansible.builtin.command:
@@ -206,7 +206,6 @@
     - gway-event-sound-monitor
     - gway-app-observer
   changed_when: false
-  when: not (gway_lcd_sound_sender_only | default(false) | bool)
 
 - name: Verify active release target
   ansible.builtin.stat:
