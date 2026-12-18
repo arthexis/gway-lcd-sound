@@ -116,9 +116,10 @@ def parse_notice(raw):
 
 
 def node_code(node):
-    if node.startswith("gway-"):
+    if re.fullmatch(r"gway-[0-9]{3,}", node):
         return node.split("-")[-1]
-    return "ABB1" if node == "ocpp-abb-1" else "WT"
+    return {"ocpp-abb-1": "ABB1", "watchtower": "WT",
+            "gelectriic.com": "GE"}.get(node, node[:8].upper())
 
 
 def _ascii(value):
