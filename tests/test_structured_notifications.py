@@ -57,7 +57,11 @@ def test_identity_pages_and_full_repository_coverage():
                                ("MONITOR: 001", "NO HEARTBEAT")]
     assert render(deployment())[:2] == [
         ("DEP>ABB1 FAILED", "ocpp-reports"), ("DEP 7ac2f1ab", "HEALTH FAILED")]
-    assert node_code("gelectriic.com") == "WT"
+    assert node_code("gelectriic.com") == "GE"
+    assert node_code("watchtower") == "WT"
+    assert node_code("new.example") == "NEW.EXAM"
+    assert render(deployment(origin_node="gelectriic.com", target_node="watchtower"))[0] == (
+        "DEP>WT FAILED", "ocpp-reports")
 
 
 @pytest.mark.parametrize("state,severity", [
