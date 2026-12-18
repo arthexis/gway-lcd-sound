@@ -95,3 +95,49 @@ jobs:
             exit 1
           fi
           test "$(readlink -f "$current")" = "$target"
+      - name: Exercise renderer restart and recovery with isolated systemctl
+        env:
+          HOME: ${{ runner.temp }}/lcd-renderer-home
+        run: |
+          set -eu
+          mkdir -p "$HOME/.config/systemd/user" "$HOME/fake-bin"
+          touch "$HOME/.config/systemd/user/lcd-lockfile.service"
+          export PATH="$HOME/fake-bin:$PATH"
+          cat > "$HOME/fake-bin/systemctl" <<'EOF'
+          #!/bin/sh
+          case "$2" in
+            show)
+              test ! -f "$HOME/bus-failure" || exit 1
+              printf 'LoadState=loaded\nActiveState=%s\n' "$(cat "$HOME/renderer-state")"
+              ;;
+            restart)
+              echo restart >> "$HOME/restarts"
+              test ! -f "$HOME/restart-failure" || exit 1
+              echo active > "$HOME/renderer-state"
+              ;;
+            is-active) grep -qx active "$HOME/renderer-state";;
+            *) exit 99;;
+          esac
+          EOF
+          chmod +x "$HOME/fake-bin/systemctl"
+          prefix="$HOME/.local/share/gway-lcd-sound"
+          echo inactive > "$HOME/renderer-state"
+          sh deploy.sh
+          test ! -e "$HOME/restarts"
+          echo active > "$HOME/renderer-state"
+          rm "$prefix/current"
+          touch "$HOME/bus-failure"
+          if sh deploy.sh; then exit 1; fi
+          test ! -e "$prefix/current"
+          rm "$HOME/bus-failure"
+          touch "$HOME/restart-failure"
+          if sh deploy.sh; then exit 1; fi
+          test -f "$prefix/renderer-restart.pending"
+          test "$(wc -l < "$HOME/restarts")" -eq 1
+          rm "$HOME/restart-failure"
+          echo failed > "$HOME/renderer-state"
+          sh deploy.sh
+          test ! -e "$prefix/renderer-restart.pending"
+          test "$(wc -l < "$HOME/restarts")" -eq 2
+          sh deploy.sh
+          test "$(wc -l < "$HOME/restarts")" -eq 2
