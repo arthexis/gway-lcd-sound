@@ -17,7 +17,7 @@ import urllib.error
 URL = "https://remote.arthexis.com/v1/lcd-sound/event"
 SOURCE_CONFIG = Path.home() / ".config/gway-lcd-sound/server-source.json"
 MAX_BYTES = 2048
-ORIGINS = frozenset(("ocpp-abb-1", "gelectriic.com"))
+SOURCE = re.compile(r"[a-z0-9][a-z0-9.-]{0,127}")
 
 
 def _private_file(path):
@@ -45,7 +45,8 @@ def load(path=SOURCE_CONFIG):
     if type(data) is not dict or set(data) != {"schema", "origin", "url", "token_file"}:
         raise ValueError("invalid server source configuration")
     if (type(data["schema"]) is not int or data["schema"] != 1
-            or data["origin"] not in ORIGINS or data["url"] != URL
+            or type(data["origin"]) is not str
+            or not SOURCE.fullmatch(data["origin"]) or data["url"] != URL
             or type(data["token_file"]) is not str):
         raise ValueError("unapproved server source route")
     expected = path.parent / "server-source.token"

@@ -114,3 +114,24 @@ def test_claimed_source_not_equal_to_local_config_is_rejected(config):
     with pytest.raises(PermissionError):
         source.dispatch(message, config=loaded, opener=opener)
     assert not opener.calls
+
+
+@pytest.mark.parametrize("origin", ["watchtower", "new.example", "gway-123"])
+def test_generalized_source_identity(config, origin):
+    path, _ = config
+    data = json.loads(path.read_text())
+    data["origin"] = origin
+    path.write_text(json.dumps(data))
+    message = event()
+    message["origin"] = origin
+    assert source.dispatch(message, config=source.load(path), opener=FakeOpener())["source"] == origin
+
+
+@pytest.mark.parametrize("origin", ["", "../host", "UPPER", None, "a" * 129])
+def test_invalid_source_identity(config, origin):
+    path, _ = config
+    data = json.loads(path.read_text())
+    data["origin"] = origin
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError):
+        source.load(path)

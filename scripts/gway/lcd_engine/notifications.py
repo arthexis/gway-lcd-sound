@@ -30,7 +30,7 @@ PREFIX = "lcd-notice-"
 NOTICE_FILE = re.compile(r"lcd-notice-[0-9a-f]{32}\.json\Z")
 MAX_SCAN = 256
 MAINTENANCE_INTERVAL = 15.0
-NODE = re.compile(r"(?:gway-[0-9]{3,}|ocpp-abb-1|gelectriic\.com)\Z")
+NODE = re.compile(r"(?!unknown\Z)[a-z0-9][a-z0-9.-]{0,127}\Z")
 REPO = re.compile(r"[A-Za-z0-9_.-]{1,64}/[A-Za-z0-9_.-]{1,100}\Z")
 SERVICE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}\Z")
 EPISODE = re.compile(r"[A-Za-z0-9:_-]{1,80}\Z")
@@ -116,9 +116,10 @@ def parse_notice(raw):
 
 
 def node_code(node):
-    if node.startswith("gway-"):
+    if re.fullmatch(r"gway-[0-9]{3,}", node):
         return node.split("-")[-1]
-    return "ABB1" if node == "ocpp-abb-1" else "WT"
+    return {"ocpp-abb-1": "ABB1", "watchtower": "WT",
+            "gelectriic.com": "GE"}.get(node, node[:8].upper())
 
 
 def _ascii(value):
