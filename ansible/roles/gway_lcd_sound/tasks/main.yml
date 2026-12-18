@@ -173,6 +173,12 @@
   changed_when: false
   when: gway_lcd_sound_observer_unit.stat.exists
 
+- name: Inspect pending renderer restart
+  ansible.builtin.stat:
+    path: "{{ gway_lcd_sound_prefix }}/renderer-restart.pending"
+    follow: false
+  register: gway_lcd_sound_restart_pending
+
 - name: Inspect existing LCD renderer before release activation
   ansible.builtin.command:
     argv: [systemctl, --user, is-active, lcd-lockfile.service]
@@ -180,6 +186,15 @@
   changed_when: false
   failed_when: false
   when: gway_lcd_sound_activation_required | bool
+
+- name: Persist renderer restart obligation before cutover
+  ansible.builtin.copy:
+    content: "restart required\n"
+    dest: "{{ gway_lcd_sound_prefix }}/renderer-restart.pending"
+    mode: "0600"
+  when:
+    - gway_lcd_sound_activation_required | bool
+    - gway_lcd_sound_renderer.rc | default(1) == 0
 
 - name: Activate SHA-selected release
   ansible.builtin.file:
@@ -234,13 +249,26 @@
     scope: user
     state: restarted
   when:
-    - gway_lcd_sound_activation_required | bool
-    - gway_lcd_sound_renderer.rc | default(1) == 0
+    - >-
+      (gway_lcd_sound_restart_pending.stat.exists | default(false))
+      or ((gway_lcd_sound_activation_required | bool)
+      and (gway_lcd_sound_renderer.rc | default(1) == 0))
 
 - name: Verify restarted LCD renderer is active
   ansible.builtin.command:
     argv: [systemctl, --user, is-active, lcd-lockfile.service]
   changed_when: false
   when:
-    - gway_lcd_sound_activation_required | bool
-    - gway_lcd_sound_renderer.rc | default(1) == 0
+    - >-
+      (gway_lcd_sound_restart_pending.stat.exists | default(false))
+      or ((gway_lcd_sound_activation_required | bool)
+      and (gway_lcd_sound_renderer.rc | default(1) == 0))
+
+- name: Clear renderer restart obligation after successful health verification
+  ansible.builtin.file:
+    path: "{{ gway_lcd_sound_prefix }}/renderer-restart.pending"
+    state: absent
+  when: >-
+    (gway_lcd_sound_restart_pending.stat.exists | default(false))
+    or ((gway_lcd_sound_activation_required | bool)
+    and (gway_lcd_sound_renderer.rc | default(1) == 0))
