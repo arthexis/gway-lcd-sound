@@ -179,16 +179,11 @@
     follow: false
   register: gway_lcd_sound_restart_pending
 
-- name: Inspect installed LCD renderer unit in standard user unit directories
+- name: Inspect local LCD renderer unit
   ansible.builtin.stat:
-    path: "{{ item }}/lcd-lockfile.service"
+    path: "{{ gway_lcd_sound_unit_dir }}/lcd-lockfile.service"
     follow: false
-  loop: "{{ ([gway_lcd_sound_unit_dir, ansible_env.HOME + '/.local/share/systemd/user', '/etc/systemd/user', '/run/systemd/user', '/usr/local/lib/systemd/user', '/usr/lib/systemd/user', '/lib/systemd/user', '/usr/local/share/systemd/user', '/usr/share/systemd/user']) | unique | list }}"
-  register: gway_lcd_sound_renderer_units
-
-- name: Determine whether a renderer unit is installed
-  ansible.builtin.set_fact:
-    gway_lcd_sound_renderer_installed: "{{ (gway_lcd_sound_renderer_units.results | selectattr('stat.exists', 'equalto', true) | list | length) > 0 }}"
+  register: gway_lcd_sound_renderer_unit
 
 - name: Inspect existing LCD renderer before release activation
   ansible.builtin.command:
@@ -197,7 +192,7 @@
   changed_when: false
   when:
     - gway_lcd_sound_activation_required | bool
-    - gway_lcd_sound_renderer_installed | bool
+    - gway_lcd_sound_renderer_unit.stat.exists | default(false)
 
 - name: Require a recognized renderer state
   ansible.builtin.assert:
