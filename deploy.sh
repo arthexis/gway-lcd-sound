@@ -29,7 +29,9 @@ if [ "$#" -eq 0 ]; then
   prefix="$HOME/.local/share/gway-lcd-sound"
   release="$prefix/releases/$revision"
   bin="$HOME/.local/bin"
-  if [ "$(readlink "$prefix/current" 2>/dev/null || true)" = "$release" ] &&
+  if [ ! -e "$prefix/renderer-restart.pending" ] &&
+     [ ! -L "$prefix/renderer-restart.pending" ] &&
+     [ "$(readlink "$prefix/current" 2>/dev/null || true)" = "$release" ] &&
      [ -d "$release/scripts/gway" ] &&
      [ "$(readlink "$bin/lcd-lockfile-runner" 2>/dev/null || true)" = "$prefix/current/scripts/gway/lcd_lockfile_runner.py" ] &&
      [ "$(readlink "$bin/gway-event-sound-monitor" 2>/dev/null || true)" = "$prefix/current/scripts/gway/gway_event_sound_monitor.py" ] &&
