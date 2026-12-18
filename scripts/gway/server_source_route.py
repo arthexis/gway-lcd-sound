@@ -17,7 +17,7 @@ import urllib.error
 URL = "https://remote.arthexis.com/v1/lcd-sound/event"
 SOURCE_CONFIG = Path.home() / ".config/gway-lcd-sound/server-source.json"
 MAX_BYTES = 2048
-ORIGINS = frozenset(("ocpp-abb-1", "gelectriic.com"))
+ORIGINS = frozenset(("ocpp-abb-1", "gelectriic.com", "watchtower"))
 
 
 def _private_file(path):
