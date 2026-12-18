@@ -173,6 +173,14 @@
   changed_when: false
   when: gway_lcd_sound_observer_unit.stat.exists
 
+- name: Inspect existing LCD renderer before release activation
+  ansible.builtin.command:
+    argv: [systemctl, --user, is-active, lcd-lockfile.service]
+  register: gway_lcd_sound_renderer
+  changed_when: false
+  failed_when: false
+  when: gway_lcd_sound_activation_required | bool
+
 - name: Activate SHA-selected release
   ansible.builtin.file:
     src: "{{ gway_lcd_sound_release }}"
@@ -219,3 +227,20 @@
       - gway_lcd_sound_active_state.stat.islnk | default(false)
       - gway_lcd_sound_active_state.stat.lnk_source | default('') == gway_lcd_sound_release
     fail_msg: Active LCD Sound release does not match the selected checkout SHA.
+
+- name: Restart previously active LCD renderer after verified release activation
+  ansible.builtin.systemd_service:
+    name: lcd-lockfile.service
+    scope: user
+    state: restarted
+  when:
+    - gway_lcd_sound_activation_required | bool
+    - gway_lcd_sound_renderer.rc | default(1) == 0
+
+- name: Verify restarted LCD renderer is active
+  ansible.builtin.command:
+    argv: [systemctl, --user, is-active, lcd-lockfile.service]
+  changed_when: false
+  when:
+    - gway_lcd_sound_activation_required | bool
+    - gway_lcd_sound_renderer.rc | default(1) == 0
