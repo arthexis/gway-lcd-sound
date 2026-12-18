@@ -9,5 +9,29 @@
     gway_lcd_sound_commands:
       lcd: gway-lcd-route
       sound: gway-sound-route
+  pre_tasks:
+    - name: Require existing authenticated source configuration
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - "import sys; sys.path.insert(0, sys.argv[1]); import server_source_route; assert server_source_route.load() is not None"
+          - "{{ playbook_dir }}/../../scripts/gway"
+      changed_when: false
+      no_log: true
+
+    - name: Inspect existing public command links
+      ansible.builtin.stat:
+        path: "{{ ansible_env.HOME }}/.local/bin/{{ item.key }}"
+        follow: false
+      loop: "{{ gway_lcd_sound_commands | dict2items }}"
+      register: sender_command_links
+
+    - name: Refuse to replace unrelated commands
+      ansible.builtin.assert:
+        that:
+          - not item.stat.exists or (item.stat.islnk | default(false) and item.stat.lnk_target | default('') == gway_lcd_sound_prefix ~ '/current/scripts/gway/' ~ item.item.value)
+        fail_msg: "Existing command requires explicit migration: {{ item.item.key }}"
+      loop: "{{ sender_command_links.results }}"
   roles:
     - gway_lcd_sound
