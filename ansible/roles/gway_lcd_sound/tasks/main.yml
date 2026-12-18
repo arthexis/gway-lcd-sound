@@ -185,11 +185,6 @@
     follow: false
   register: gway_lcd_sound_renderer_unit
 
-- name: Inspect user manager socket
-  ansible.builtin.stat:
-    path: "/run/user/{{ ansible_user_uid }}/bus"
-  register: gway_lcd_sound_user_bus
-
 - name: Inspect existing LCD renderer before release activation
   ansible.builtin.command:
     argv: [systemctl, --user, show, lcd-lockfile.service, --property=LoadState,ActiveState]
@@ -197,9 +192,7 @@
   changed_when: false
   when:
     - gway_lcd_sound_activation_required | bool
-    - >-
-      (gway_lcd_sound_renderer_unit.stat.exists | default(false))
-      or (gway_lcd_sound_user_bus.stat.issock | default(false))
+    - gway_lcd_sound_renderer_unit.stat.exists | default(false)
 
 - name: Require a recognized renderer state
   ansible.builtin.assert:
