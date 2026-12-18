@@ -5,6 +5,7 @@
   gather_facts: true
   vars:
     gway_lcd_sound_sender_only: true
+    gway_lcd_sound_prefix: "{{ ansible_env.HOME }}/.local/share/gway-lcd-sound-sender"
     gway_lcd_sound_commands:
       lcd: gway-lcd-route
       sound: gway-sound-route
