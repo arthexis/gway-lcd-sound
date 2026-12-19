@@ -100,7 +100,13 @@ DEFAULT_EVENTS = (
 
 
 def event_database(path=None, *, editor=False):
-    """Open private SQLite mapping; seed only on first creation."""
+    """Open a private SQLite database and initialize its selected schema.
+
+    Editor mode creates only composition tables without factory seeding.
+    Engine mode initializes event tables, inserts missing defaults and applies
+    existing compatibility migrations without replacing user mappings.
+    The caller owns the returned connection.
+    """
     if path is None:
         path = default_event_db()
     if editor:
