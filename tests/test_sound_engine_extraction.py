@@ -101,15 +101,39 @@ class SoundEngineExtractionTests(unittest.TestCase):
     def test_music_gpio_workdir_restored(self):
         original = os.getcwd()
         directory = self.root / "music-gpio"
+        music = SimpleNamespace(pattern=((440, 0.1, 0),))
+        args = SimpleNamespace(pin=18, volume=0.42)
+        hardware = mock.Mock()
+
+        def interruptible(pattern, callback, muted):
+            # Simulate the playback-lock boundary: cwd must be restored
+            # before waiting for GPIO, including between slices.
+            self.assertEqual(os.getcwd(), original)
+            callback(440, 0.1)
+            self.assertEqual(os.getcwd(), original)
+            callback(440, 0.1)
+            return True
+
+        def tone(*unused):
+            self.assertEqual(os.getcwd(), str(directory))
+
         with mock.patch.dict(os.environ, {"NODE_SOUND_GPIO_WORKDIR": str(directory)}), \
-             mock.patch.object(music_player, "_play_music_gpio") as playback:
-            def play(*args):
-                self.assertEqual(os.getcwd(), str(directory))
-                raise RuntimeError("fake music failure")
-            playback.side_effect = play
+             mock.patch.object(music_player, "wait_for_gpio_ready"), \
+             mock.patch.object(music_player, "load_gpio", return_value=hardware), \
+             mock.patch.object(music_player, "configure_gpio"), \
+             mock.patch.object(music_player, "reset_gpio") as reset, \
+             mock.patch.object(music_player, "mark_noise_alarm_suppressed"), \
+             mock.patch.object(music_player, "log_backend"), \
+             mock.patch.object(music_player, "play_interruptible", side_effect=interruptible), \
+             mock.patch.object(music_player, "play_tone", side_effect=tone) as play:
+            music_player.play_music_gpio(music, args)
+            self.assertEqual(os.getcwd(), original)
+            self.assertEqual(reset.call_count, 2)
+            play.side_effect = RuntimeError("fake music failure")
             with self.assertRaisesRegex(RuntimeError, "fake music failure"):
-                music_player.play_music_gpio(None, None)
-        self.assertEqual(os.getcwd(), original)
+                music_player.play_music_gpio(music, args)
+            self.assertEqual(os.getcwd(), original)
+            self.assertEqual(reset.call_count, 3)
 
     def test_runtime_settings_follow_environment_after_import(self):
         with mock.patch.dict(os.environ, {"NODE_SOUND_GPIO_PIN": "23",

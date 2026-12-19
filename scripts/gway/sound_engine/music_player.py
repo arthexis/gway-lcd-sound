@@ -17,14 +17,10 @@ from .backends.gpio import configure_gpio, gpio_workdir, load_gpio, play_tone, r
 from .runtime import gpio_wait_seconds, log_backend, mark_noise_alarm_suppressed, playback_muted
 
 def play_music_gpio(music, args):
+    # Discovery must release the workdir lock before waiting for GPIO.
     with gpio_workdir():
-        return _play_music_gpio(music, args)
-
-
-def _play_music_gpio(music, args):
-    # Hardware discovery happens before taking any playback lock.
-    wait_for_gpio_ready(gpio_wait_seconds())
-    GPIO = load_gpio()
+        wait_for_gpio_ready(gpio_wait_seconds())
+        GPIO = load_gpio()
     next_suppression = 0.0
 
     def play_slice(frequency, duration):
@@ -32,11 +28,13 @@ def _play_music_gpio(music, args):
         if frequency > 0 and time.monotonic() >= next_suppression:
             mark_noise_alarm_suppressed("music", "gpio", ((frequency, duration, 0),))
             next_suppression = time.monotonic() + 1
-        try:
-            configure_gpio(GPIO, args.pin)
-            play_tone(GPIO, args.pin, frequency, duration, args.volume)
-        finally:
-            reset_gpio(GPIO, args.pin)
+        # play_interruptible already holds the GPIO playback lock here.
+        with gpio_workdir():
+            try:
+                configure_gpio(GPIO, args.pin)
+                play_tone(GPIO, args.pin, frequency, duration, args.volume)
+            finally:
+                reset_gpio(GPIO, args.pin)
 
     completed = play_interruptible(music.pattern, play_slice, playback_muted)
     log_backend(f"sound=music backend=gpio {'ok' if completed else 'stopped=muted'}")
