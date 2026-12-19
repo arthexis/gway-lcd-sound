@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import wave
 
-from ..runtime import AUDIO_GAIN, CHANNELS, DEFAULT_ALSA_DEVICE, SAMPLE_RATE, clamp, log_backend
+from ..runtime import audio_gain, CHANNELS, default_alsa_device, SAMPLE_RATE, clamp, log_backend
 
 def audio_env():
     env = os.environ.copy()
@@ -34,7 +34,7 @@ def sample_envelope(index, total):
 
 
 def render_wave(path, pattern, volume, cancelled=None):
-    amplitude = int(32767 * clamp(volume * AUDIO_GAIN, 0.0, 1.0))
+    amplitude = int(32767 * clamp(volume * audio_gain(), 0.0, 1.0))
     with wave.open(path, "wb") as wav:
         wav.setnchannels(CHANNELS)
         wav.setsampwidth(2)
@@ -70,7 +70,7 @@ def audio_commands(path, device):
         yield "pw-play", command
     if shutil.which("aplay"):
         command = ["aplay", "-q"]
-        alsa_device = DEFAULT_ALSA_DEVICE or device
+        alsa_device = default_alsa_device() or device
         if alsa_device:
             command.extend(["-D", alsa_device])
         command.append(path)

@@ -19,7 +19,7 @@ from .event_store import DEFAULT_EVENT_DB, custom_pattern, event_database, motif
 from .event_player import play_event, play_within
 from .music_player import music_main
 from .player import play_custom, play_pattern
-from .runtime import DEFAULT_AUDIO_DEVICE, DEFAULT_BACKEND, DEFAULT_PIN, clamp, playback_muted, repeat_playback
+from .runtime import default_audio_device, DEFAULT_BACKEND, default_pin, clamp, playback_muted, repeat_playback
 
 def list_sounds():
     for name in PATTERNS:
@@ -49,13 +49,13 @@ def build_parser():
     parser.add_argument("--source", help="Producer identity for event lookup")
     parser.add_argument("--resolve", action="store_true", help="Print event resolution as JSON without playback")
     parser.add_argument("--event-db", default=DEFAULT_EVENT_DB, help="SQLite event mapping path")
-    parser.add_argument("--pin", type=int, default=DEFAULT_PIN, help="BCM GPIO pin, default 18")
+    parser.add_argument("--pin", type=int, default=default_pin(), help="BCM GPIO pin, default 18")
     parser.add_argument("--volume", type=float, default=0.42, help="0.0-1.0, default 0.42")
     parser.add_argument("--pause", type=float, default=0.35, help="seconds between repeats or sounds (0-3)")
     parser.add_argument("--repeat", type=int, default=1, help="plays per invocation (1-20; default 1)")
     parser.add_argument("--within", type=float, help="suppress the same sound and motif for N seconds (0-86400)")
     parser.add_argument("--backend", choices=("auto", "audio", "gpio"), default=DEFAULT_BACKEND, help="playback backend; normal earcons use gpio")
-    parser.add_argument("--device", default=DEFAULT_AUDIO_DEVICE, help="PulseAudio/PipeWire sink or ALSA device")
+    parser.add_argument("--device", default=default_audio_device(), help="PulseAudio/PipeWire sink or ALSA device")
     parser.add_argument("--dry-run", action="store_true", help="print patterns without playing")
     return parser
 

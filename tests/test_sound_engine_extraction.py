@@ -13,7 +13,7 @@ from unittest import mock
 
 GWAY = Path(__file__).resolve().parents[1] / "scripts" / "gway"
 sys.path.insert(0, str(GWAY))
-from sound_engine import catalogue, music_player, player  # noqa: E402
+from sound_engine import catalogue, music_player, player, runtime  # noqa: E402
 from sound_engine.backends import gpio  # noqa: E402
 
 
@@ -110,6 +110,28 @@ class SoundEngineExtractionTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "fake music failure"):
                 music_player.play_music_gpio(None, None)
         self.assertEqual(os.getcwd(), original)
+
+    def test_runtime_settings_follow_environment_after_import(self):
+        with mock.patch.dict(os.environ, {"NODE_SOUND_GPIO_PIN": "23",
+                                          "GWAY_SOUND_GPIO_PIN": "24",
+                                          "NODE_SOUND_AUDIO_GAIN": "1.5"}):
+            self.assertEqual(runtime.default_pin(), 23)
+            self.assertEqual(runtime.audio_gain(), 1.5)
+            os.environ["NODE_SOUND_GPIO_PIN"] = ""
+            self.assertEqual(runtime.default_pin(), 24)
+            os.environ["NODE_SOUND_AUDIO_GAIN"] = "invalid"
+            with self.assertRaises(ValueError):
+                runtime.audio_gain()
+
+    def test_invalid_numeric_environment_does_not_prevent_import(self):
+        result = subprocess.run(
+            [sys.executable, "-c", "import sound_engine.cli"],
+            env={**self.env, "NODE_SOUND_GPIO_PIN": "invalid",
+                 "NODE_SOUND_AUDIO_GAIN": "invalid",
+                 "NODE_SOUND_GPIO_WAIT_SECONDS": "invalid"},
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_custom_preview_does_not_mutate_builtin_catalogue(self):
         before = dict(catalogue.PATTERNS)

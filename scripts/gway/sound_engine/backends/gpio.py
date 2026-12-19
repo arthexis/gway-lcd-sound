@@ -6,7 +6,7 @@ import tempfile
 import threading
 import time
 
-from ..runtime import GPIO_WAIT_SECONDS, MAX_DUTY_CYCLE, clamp
+from ..runtime import gpio_wait_seconds, MAX_DUTY_CYCLE, clamp
 
 def ensure_gpio_workdir():
     candidates = []
@@ -121,7 +121,7 @@ def play_tone(GPIO, pin, frequency, duration, volume):
 
 def play_gpio_pattern(pattern, *, pin, volume):
     with gpio_workdir() as directory:
-        wait_for_gpio_ready(GPIO_WAIT_SECONDS)
+        wait_for_gpio_ready(gpio_wait_seconds())
         GPIO = load_gpio()
         try:
             configure_gpio(GPIO, pin)
