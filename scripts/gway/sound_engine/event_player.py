@@ -5,7 +5,7 @@ import json
 import os
 import time
 
-from .event_store import custom_pattern, event_database, motif_for, motif_identity
+from .event_store import custom_pattern, event_session, motif_for, motif_identity
 from .player import play_custom, play_pattern
 from .runtime import log_backend, playback_muted, repeat_playback
 
@@ -18,7 +18,7 @@ def play_event(resolved, args):
     lock_path = os.path.join(os.path.dirname(db_path), "motif-play.lock")
     with open(lock_path, "a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        with event_database(db_path) as db:
+        with event_session(db_path) as db:
             motif = motif_for(source, db)
             previous = db.execute("SELECT source, played_at FROM motif_context WHERE slot=1").fetchone()
             now = time.time()
@@ -62,12 +62,12 @@ def play_within(name, args, callback, motif=None):
         return callback()
     db_path = os.path.abspath(args.event_db)
     identity = json.dumps([name, motif], separators=(",", ":"))
-    with event_database(db_path):
+    with event_session(db_path):
         pass
     lock_path = os.path.join(os.path.dirname(db_path), "sound-within.lock")
     with open(lock_path, "a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        with event_database(db_path) as db:
+        with event_session(db_path) as db:
             row = db.execute("SELECT played_at FROM sound_within WHERE sound=?", (identity,)).fetchone()
             now = time.time()
             if row and 0 <= now - row[0] < args.within:

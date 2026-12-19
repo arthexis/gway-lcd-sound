@@ -11,7 +11,14 @@ import sqlite3
 import subprocess
 import sys
 
-DB_DEFAULT = Path(os.environ.get("GWAY_SOUND_EVENT_DB", str(Path.home()/".local/state/gway-sound/events.sqlite3")))
+from sound_engine.event_store import event_database, event_session
+
+
+def default_piano_db():
+    return os.environ.get("GWAY_SOUND_EVENT_DB", str(Path.home()/".local/state/gway-sound/events.sqlite3"))
+
+
+DB_DEFAULT = Path(default_piano_db())
 KEYS = {"a":0,"w":1,"s":2,"e":3,"d":4,"f":5,"t":6,"g":7,"y":8,"h":9,"u":10,"j":11,"k":12}
 NAMES = ("C","C#","D","D#","E","F","F#","G","G#","A","A#","B")
 MAX_NOTES = 12
@@ -27,24 +34,10 @@ def label(hz):
     midi = round(69 + 12 * math.log2(hz / 440))
     return f"{NAMES[midi % 12]}{midi//12-1}"
 
-from sound_sequence import validate
+from sound_sequence import validate, decode_notes, encode_notes
 
 def db_open(path):
-    path = Path(path).expanduser()
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if path.parent.stat().st_mode & 0o077:
-        raise ValueError("event database directory must be private")
-    if path.is_symlink():
-        raise ValueError("database cannot be a symlink")
-    created = not path.exists()
-    conn = sqlite3.connect(path)
-    if created: os.chmod(path, 0o600)
-    if path.stat().st_mode & 0o077:
-        conn.close()
-        raise ValueError("database permissions must be 0600")
-    conn.execute("CREATE TABLE IF NOT EXISTS motifs (source TEXT PRIMARY KEY, notes TEXT NOT NULL, cooldown_seconds REAL NOT NULL DEFAULT 45)")
-    conn.execute("CREATE TABLE IF NOT EXISTS sounds (name TEXT PRIMARY KEY, notes TEXT NOT NULL)")
-    return conn
+    return event_database(path, editor=True)
 
 def safe_name(name):
     name = name.strip().lower()
@@ -53,32 +46,32 @@ def safe_name(name):
     return "github" if name == "github" or name.startswith("github-") else name
 
 def save(path, kind, name, notes, cooldown=45, overwrite=False):
-    notes = validate(notes)
+    payload = encode_notes(notes)
     name = safe_name(name)
     if not 0 <= cooldown <= 3600:
         raise ValueError("cooldown must be 0-3600 seconds")
     table, field = ("motifs", "source") if kind == "motif" else ("sounds", "name")
-    with db_open(path) as db:
+    with event_session(path, editor=True) as db:
         existing = db.execute(f"SELECT 1 FROM {table} WHERE {field}=?", (name,)).fetchone()
         if existing and not overwrite:
             raise ValueError(f"{kind} '{name}' already exists; use --overwrite")
         if kind == "motif":
-            db.execute("INSERT INTO motifs(source,notes,cooldown_seconds) VALUES(?,?,?) ON CONFLICT(source) DO UPDATE SET notes=excluded.notes,cooldown_seconds=excluded.cooldown_seconds", (name,json.dumps(notes),cooldown))
+            db.execute("INSERT INTO motifs(source,notes,cooldown_seconds) VALUES(?,?,?) ON CONFLICT(source) DO UPDATE SET notes=excluded.notes,cooldown_seconds=excluded.cooldown_seconds", (name,payload,cooldown))
         else:
-            db.execute("INSERT INTO sounds(name,notes) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET notes=excluded.notes", (name,json.dumps(notes)))
+            db.execute("INSERT INTO sounds(name,notes) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET notes=excluded.notes", (name,payload))
 
 def load(path, kind, name):
     name = safe_name(name)
     table, field = ("motifs","source") if kind=="motif" else ("sounds","name")
-    with db_open(path) as db:
+    with event_session(path, editor=True) as db:
         row = db.execute(f"SELECT notes FROM {table} WHERE {field}=?", (name,)).fetchone()
     if not row:
         raise ValueError(f"no such {kind}: {name}")
-    return validate(json.loads(row[0]))
+    return decode_notes(row[0])
 
 def inventory(path, kind):
     table, field = ("motifs","source") if kind=="motif" else ("sounds","name")
-    with db_open(path) as db:
+    with event_session(path, editor=True) as db:
         return [r[0] for r in db.execute(f"SELECT {field} FROM {table} ORDER BY {field}")]
 
 def play(notes, args):
@@ -240,7 +233,7 @@ def main(argv=None):
     p=argparse.ArgumentParser(description="GWAY interactive piano and motif/event earcon editor")
     p.add_argument("--kind",choices=("motif","sound"),default="motif")
     p.add_argument("--load",help="load existing named composition")
-    p.add_argument("--event-db",default=str(DB_DEFAULT))
+    p.add_argument("--event-db",default=default_piano_db())
     p.add_argument("--backend",choices=("gpio","audio"),default="gpio")
     p.add_argument("--volume",type=float,default=0.42)
     p.add_argument("--dry-run",action="store_true")

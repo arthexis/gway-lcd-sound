@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sqlite3
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -13,7 +14,7 @@ from unittest import mock
 
 GWAY = Path(__file__).resolve().parents[1] / "scripts" / "gway"
 sys.path.insert(0, str(GWAY))
-from sound_engine import catalogue, music_player, player, runtime  # noqa: E402
+from sound_engine import catalogue, event_store, music_player, player, runtime  # noqa: E402
 from sound_engine.backends import gpio  # noqa: E402
 
 
@@ -148,6 +149,53 @@ class SoundEngineExtractionTests(unittest.TestCase):
                 music_player.play_music_gpio(music, args)
             self.assertEqual(os.getcwd(), original)
             self.assertEqual(reset.call_count, 3)
+
+    def test_legacy_editor_database_survives_engine_initialization(self):
+        path = self.root / "events.sqlite3"
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TABLE sounds (name TEXT PRIMARY KEY, notes TEXT NOT NULL)")
+            db.execute("CREATE TABLE motifs (source TEXT PRIMARY KEY, notes TEXT NOT NULL, cooldown_seconds REAL NOT NULL DEFAULT 45)")
+            db.execute("INSERT INTO sounds VALUES (?, ?)", ("custom", '[[440, 0.1, 0]]'))
+            db.execute("INSERT INTO motifs VALUES (?, ?, ?)", ("codex", '[[550, 0.2, 0]]', 17))
+        path.chmod(0o600)
+        for expected in ("ok", "custom"):
+            with event_store.event_session(path) as db:
+                self.assertEqual(event_store.custom_pattern("custom", db), ((440, 0.1, 0),))
+                self.assertEqual(event_store.motif_for("codex", db), (((550, 0.2, 0),), 17))
+                self.assertEqual(event_store.resolve_event("codex", "Stop", db)["sound"], expected)
+                db.execute("UPDATE events SET sound='custom' WHERE source='codex' AND event='Stop'")
+            with event_store.event_session(path, editor=True) as db:
+                self.assertEqual(db.execute("SELECT sound FROM events WHERE source='codex' AND event='Stop'").fetchone(), ("custom",))
+        self.assertEqual(path.stat().st_mode & 0o077, 0)
+
+    def test_editor_schema_initialization_is_atomic(self):
+        path = self.root / "events.sqlite3"
+        def fail_after_first_table(db):
+            db.execute("CREATE TABLE motifs (source TEXT PRIMARY KEY)")
+            raise RuntimeError("schema failure")
+        with mock.patch.object(event_store, "initialize_composition_schema",
+                               side_effect=fail_after_first_table):
+            with self.assertRaisesRegex(RuntimeError, "schema failure"):
+                event_store.event_database(path, editor=True)
+        with contextlib.closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall(), [])
+        with event_store.event_session(path, editor=True) as db:
+            self.assertEqual(db.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall(),
+                             [("motifs",), ("sounds",)])
+
+    def test_event_session_closes_and_rolls_back(self):
+        path = self.root / "events.sqlite3"
+        with mock.patch.dict(os.environ, {"GWAY_SOUND_EVENT_DB": str(path)}):
+            with event_store.event_session() as db:
+                db.execute("INSERT INTO sounds VALUES (?, ?)", ("custom", "[]"))
+            with self.assertRaisesRegex(RuntimeError, "rollback"):
+                with event_store.event_session() as db:
+                    db.execute("DELETE FROM sounds WHERE name='custom'")
+                    raise RuntimeError("rollback")
+            with event_store.event_session() as db:
+                self.assertEqual(db.execute("SELECT name FROM sounds").fetchone(), ("custom",))
+            with self.assertRaisesRegex(Exception, "closed"):
+                db.execute("SELECT 1")
 
     def test_runtime_settings_follow_environment_after_import(self):
         with mock.patch.dict(os.environ, {"NODE_SOUND_GPIO_PIN": "23",

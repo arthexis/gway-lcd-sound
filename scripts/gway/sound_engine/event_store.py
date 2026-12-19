@@ -1,17 +1,23 @@
 """SQLite event resolution, factory data and source motif definitions."""
 
+from contextlib import contextmanager
 import json
-import math
 import os
 import sqlite3
 
 from .catalogue import PATTERNS
+from sound_sequence import decode_notes
 
-DEFAULT_EVENT_DB = os.environ.get(
-    "GWAY_SOUND_EVENT_DB",
-    os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
-                 "gway-sound", "events.sqlite3"),
-)
+def default_event_db():
+    return os.environ.get(
+        "GWAY_SOUND_EVENT_DB",
+        os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
+                     "gway-sound", "events.sqlite3"),
+    )
+
+
+# Compatibility for callers importing the historical constant.
+DEFAULT_EVENT_DB = default_event_db()
 # Source owns event names. The engine owns their audio mapping.
 DEFAULT_EVENTS = (
     ("codex", "SessionStart", "notice"),
@@ -93,8 +99,18 @@ DEFAULT_EVENTS = (
 )
 
 
-def event_database(path=DEFAULT_EVENT_DB):
-    """Open private SQLite mapping; seed only on first creation."""
+def event_database(path=None, *, editor=False):
+    """Open a private SQLite database and initialize its selected schema.
+
+    Editor mode creates only composition tables without factory seeding.
+    Engine mode initializes event tables, inserts missing defaults and applies
+    existing compatibility migrations without replacing user mappings.
+    The caller owns the returned connection.
+    """
+    if path is None:
+        path = default_event_db()
+    if editor:
+        path = os.path.expanduser(path)
     directory = os.path.dirname(os.path.abspath(path))
     os.makedirs(directory, mode=0o700, exist_ok=True)
     if os.stat(directory).st_mode & 0o077:
@@ -103,12 +119,45 @@ def event_database(path=DEFAULT_EVENT_DB):
         raise ValueError("sound event database must not be symlinked")
     created = not os.path.exists(path)
     connection = sqlite3.connect(path, timeout=5)
-    if created:
-        os.chmod(path, 0o600)
-    connection.execute("CREATE TABLE IF NOT EXISTS events (source TEXT NOT NULL, event TEXT NOT NULL, sound TEXT NOT NULL, PRIMARY KEY(source, event))")
-    connection.execute("CREATE TABLE IF NOT EXISTS aliases (source TEXT NOT NULL, alias TEXT NOT NULL, event TEXT NOT NULL, PRIMARY KEY(source, alias))")
+    try:
+        if created:
+            os.chmod(path, 0o600)
+        if editor and os.stat(path).st_mode & 0o077:
+            raise ValueError("database permissions must be 0600")
+        with connection:
+            # Reserve the writer before schema reads for both initialization modes.
+            connection.execute("BEGIN IMMEDIATE")
+            if editor:
+                initialize_composition_schema(connection)
+            else:
+                initialize_event_database(connection, created=created)
+    except BaseException:
+        connection.close()
+        raise
+    return connection
+
+
+@contextmanager
+def event_session(path=None, *, editor=False):
+    """Own a connection and commit or roll back before closing it."""
+    connection = event_database(path, editor=editor)
+    try:
+        with connection:
+            yield connection
+    finally:
+        connection.close()
+
+
+def initialize_composition_schema(connection):
     connection.execute("CREATE TABLE IF NOT EXISTS motifs (source TEXT PRIMARY KEY, notes TEXT NOT NULL, cooldown_seconds REAL NOT NULL DEFAULT 45)")
     connection.execute("CREATE TABLE IF NOT EXISTS sounds (name TEXT PRIMARY KEY, notes TEXT NOT NULL)")
+
+
+def initialize_event_database(connection, *, created=False):
+    """Initialize existing schema and factory data in the caller's transaction."""
+    connection.execute("CREATE TABLE IF NOT EXISTS events (source TEXT NOT NULL, event TEXT NOT NULL, sound TEXT NOT NULL, PRIMARY KEY(source, event))")
+    connection.execute("CREATE TABLE IF NOT EXISTS aliases (source TEXT NOT NULL, alias TEXT NOT NULL, event TEXT NOT NULL, PRIMARY KEY(source, alias))")
+    initialize_composition_schema(connection)
     connection.execute("CREATE TABLE IF NOT EXISTS motif_context (slot INTEGER PRIMARY KEY CHECK(slot=1), source TEXT NOT NULL, played_at REAL NOT NULL)")
     connection.execute("CREATE TABLE IF NOT EXISTS sound_within (sound TEXT PRIMARY KEY, played_at REAL NOT NULL)")
     if created:
@@ -159,8 +208,6 @@ def event_database(path=DEFAULT_EVENT_DB):
         if current_github == default_github or (current_github and json.loads(current_github[0]) == new_factory_motifs["github"] and current_github[1] == 45):
             connection.execute("UPDATE motifs SET notes=?, cooldown_seconds=? WHERE source='github'", legacy)
         connection.execute("DELETE FROM motifs WHERE source='github-actions'")
-    connection.commit()
-    return connection
 
 
 def custom_pattern(name, db):
@@ -168,14 +215,7 @@ def custom_pattern(name, db):
     if not row:
         return None
     try:
-        pattern = tuple((float(hz), float(duration), float(pause)) for hz, duration, pause in json.loads(row[0]))
-        if not pattern or len(pattern) > 12 or any(
-            not math.isfinite(hz) or not math.isfinite(duration) or not math.isfinite(pause)
-            or (hz != 0 and not 80 <= hz <= 4000)
-            or not 0.01 <= duration <= 0.4 or not 0 <= pause <= 0.4
-            for hz,duration,pause in pattern
-        ):
-            raise ValueError("invalid custom pattern")
+        pattern = tuple(map(tuple, decode_notes(row[0], legacy_numeric=True)))
         return pattern
     except (ValueError, TypeError) as exc:
         raise ValueError("invalid custom sound") from exc
@@ -222,11 +262,8 @@ def motif_for(source, db):
         return None
     notes, cooldown = row
     try:
-        pattern = tuple((float(hz), float(duration), float(pause)) for hz, duration, pause in json.loads(notes))
-        if not pattern or len(pattern) > 12 or any(
-            not 80 <= hz <= 4000 or not 0.01 <= duration <= 0.4 or not 0 <= pause <= 0.4
-            for hz, duration, pause in pattern
-        ) or not 0 <= cooldown <= 3600:
+        pattern = tuple(map(tuple, decode_notes(notes, allow_rest=False, legacy_numeric=True)))
+        if not 0 <= cooldown <= 3600:
             raise ValueError("invalid motif")
     except (TypeError, ValueError, json.JSONDecodeError) as exc:
         raise ValueError("invalid motif definition") from exc
