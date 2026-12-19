@@ -119,6 +119,8 @@ def event_database(path=None, *, editor=False):
         if editor and os.stat(path).st_mode & 0o077:
             raise ValueError("database permissions must be 0600")
         with connection:
+            # Reserve the writer before schema reads for both initialization modes.
+            connection.execute("BEGIN IMMEDIATE")
             if editor:
                 initialize_composition_schema(connection)
             else:
@@ -147,8 +149,6 @@ def initialize_composition_schema(connection):
 
 def initialize_event_database(connection, *, created=False):
     """Initialize existing schema and factory data in the caller's transaction."""
-    # Reserve the writer before schema reads to avoid deferred lock upgrades.
-    connection.execute("BEGIN IMMEDIATE")
     connection.execute("CREATE TABLE IF NOT EXISTS events (source TEXT NOT NULL, event TEXT NOT NULL, sound TEXT NOT NULL, PRIMARY KEY(source, event))")
     connection.execute("CREATE TABLE IF NOT EXISTS aliases (source TEXT NOT NULL, alias TEXT NOT NULL, event TEXT NOT NULL, PRIMARY KEY(source, alias))")
     initialize_composition_schema(connection)

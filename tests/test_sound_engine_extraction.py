@@ -168,6 +168,21 @@ class SoundEngineExtractionTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT sound FROM events WHERE source='codex' AND event='Stop'").fetchone(), ("custom",))
         self.assertEqual(path.stat().st_mode & 0o077, 0)
 
+    def test_editor_schema_initialization_is_atomic(self):
+        path = self.root / "events.sqlite3"
+        def fail_after_first_table(db):
+            db.execute("CREATE TABLE motifs (source TEXT PRIMARY KEY)")
+            raise RuntimeError("schema failure")
+        with mock.patch.object(event_store, "initialize_composition_schema",
+                               side_effect=fail_after_first_table):
+            with self.assertRaisesRegex(RuntimeError, "schema failure"):
+                event_store.event_database(path, editor=True)
+        with contextlib.closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall(), [])
+        with event_store.event_session(path, editor=True) as db:
+            self.assertEqual(db.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall(),
+                             [("motifs",), ("sounds",)])
+
     def test_event_session_closes_and_rolls_back(self):
         path = self.root / "events.sqlite3"
         with mock.patch.dict(os.environ, {"GWAY_SOUND_EVENT_DB": str(path)}):
