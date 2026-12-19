@@ -2,11 +2,11 @@
 
 from contextlib import contextmanager
 import json
-import math
 import os
 import sqlite3
 
 from .catalogue import PATTERNS
+from sound_sequence import decode_notes
 
 def default_event_db():
     return os.environ.get(
@@ -208,14 +208,7 @@ def custom_pattern(name, db):
     if not row:
         return None
     try:
-        pattern = tuple((float(hz), float(duration), float(pause)) for hz, duration, pause in json.loads(row[0]))
-        if not pattern or len(pattern) > 12 or any(
-            not math.isfinite(hz) or not math.isfinite(duration) or not math.isfinite(pause)
-            or (hz != 0 and not 80 <= hz <= 4000)
-            or not 0.01 <= duration <= 0.4 or not 0 <= pause <= 0.4
-            for hz,duration,pause in pattern
-        ):
-            raise ValueError("invalid custom pattern")
+        pattern = tuple(map(tuple, decode_notes(row[0], legacy_numeric=True)))
         return pattern
     except (ValueError, TypeError) as exc:
         raise ValueError("invalid custom sound") from exc
@@ -262,11 +255,8 @@ def motif_for(source, db):
         return None
     notes, cooldown = row
     try:
-        pattern = tuple((float(hz), float(duration), float(pause)) for hz, duration, pause in json.loads(notes))
-        if not pattern or len(pattern) > 12 or any(
-            not 80 <= hz <= 4000 or not 0.01 <= duration <= 0.4 or not 0 <= pause <= 0.4
-            for hz, duration, pause in pattern
-        ) or not 0 <= cooldown <= 3600:
+        pattern = tuple(map(tuple, decode_notes(notes, allow_rest=False, legacy_numeric=True)))
+        if not 0 <= cooldown <= 3600:
             raise ValueError("invalid motif")
     except (TypeError, ValueError, json.JSONDecodeError) as exc:
         raise ValueError("invalid motif definition") from exc

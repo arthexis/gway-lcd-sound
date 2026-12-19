@@ -34,7 +34,7 @@ def label(hz):
     midi = round(69 + 12 * math.log2(hz / 440))
     return f"{NAMES[midi % 12]}{midi//12-1}"
 
-from sound_sequence import validate
+from sound_sequence import validate, decode_notes, encode_notes
 
 def db_open(path):
     return event_database(path, editor=True)
@@ -56,9 +56,9 @@ def save(path, kind, name, notes, cooldown=45, overwrite=False):
         if existing and not overwrite:
             raise ValueError(f"{kind} '{name}' already exists; use --overwrite")
         if kind == "motif":
-            db.execute("INSERT INTO motifs(source,notes,cooldown_seconds) VALUES(?,?,?) ON CONFLICT(source) DO UPDATE SET notes=excluded.notes,cooldown_seconds=excluded.cooldown_seconds", (name,json.dumps(notes),cooldown))
+            db.execute("INSERT INTO motifs(source,notes,cooldown_seconds) VALUES(?,?,?) ON CONFLICT(source) DO UPDATE SET notes=excluded.notes,cooldown_seconds=excluded.cooldown_seconds", (name,encode_notes(notes),cooldown))
         else:
-            db.execute("INSERT INTO sounds(name,notes) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET notes=excluded.notes", (name,json.dumps(notes)))
+            db.execute("INSERT INTO sounds(name,notes) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET notes=excluded.notes", (name,encode_notes(notes)))
 
 def load(path, kind, name):
     name = safe_name(name)
@@ -67,7 +67,7 @@ def load(path, kind, name):
         row = db.execute(f"SELECT notes FROM {table} WHERE {field}=?", (name,)).fetchone()
     if not row:
         raise ValueError(f"no such {kind}: {name}")
-    return validate(json.loads(row[0]))
+    return decode_notes(row[0])
 
 def inventory(path, kind):
     table, field = ("motifs","source") if kind=="motif" else ("sounds","name")

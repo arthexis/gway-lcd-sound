@@ -54,6 +54,17 @@ class PianoTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "permissions"):
                 piano.inventory(path, "motif")
 
+    def test_shared_pattern_codec_preserves_playback_policies(self):
+        from sound_sequence import decode_notes, encode_notes
+        notes = [[440, 0.1, 0], [0, 0.1, 0]]
+        self.assertEqual(decode_notes(encode_notes(notes)), notes)
+        with self.assertRaises(ValueError):
+            decode_notes(encode_notes(notes), allow_rest=False)
+        with self.assertRaises(ValueError):
+            decode_notes('[["440", 0.1, 0]]')
+        self.assertEqual(decode_notes('[["440", 0.1, 0]]', legacy_numeric=True),
+                         [[440, 0.1, 0]])
+
     def test_import_export(self):
         with tempfile.TemporaryDirectory() as tmp:
             output=Path(tmp)/"notes.json"
