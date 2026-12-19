@@ -99,10 +99,12 @@ DEFAULT_EVENTS = (
 )
 
 
-def event_database(path=None):
+def event_database(path=None, *, editor=False):
     """Open private SQLite mapping; seed only on first creation."""
     if path is None:
         path = default_event_db()
+    if editor:
+        path = os.path.expanduser(path)
     directory = os.path.dirname(os.path.abspath(path))
     os.makedirs(directory, mode=0o700, exist_ok=True)
     if os.stat(directory).st_mode & 0o077:
@@ -114,8 +116,13 @@ def event_database(path=None):
     try:
         if created:
             os.chmod(path, 0o600)
+        if editor and os.stat(path).st_mode & 0o077:
+            raise ValueError("database permissions must be 0600")
         with connection:
-            initialize_event_database(connection, created=created)
+            if editor:
+                initialize_composition_schema(connection)
+            else:
+                initialize_event_database(connection, created=created)
     except BaseException:
         connection.close()
         raise
@@ -123,9 +130,9 @@ def event_database(path=None):
 
 
 @contextmanager
-def event_session(path=None):
+def event_session(path=None, *, editor=False):
     """Own a connection and commit or roll back before closing it."""
-    connection = event_database(path)
+    connection = event_database(path, editor=editor)
     try:
         with connection:
             yield connection
@@ -133,13 +140,17 @@ def event_session(path=None):
         connection.close()
 
 
+def initialize_composition_schema(connection):
+    connection.execute("CREATE TABLE IF NOT EXISTS motifs (source TEXT PRIMARY KEY, notes TEXT NOT NULL, cooldown_seconds REAL NOT NULL DEFAULT 45)")
+    connection.execute("CREATE TABLE IF NOT EXISTS sounds (name TEXT PRIMARY KEY, notes TEXT NOT NULL)")
+
+
 def initialize_event_database(connection, *, created=False):
     """Initialize existing schema and factory data in the caller's transaction."""
     connection.execute("BEGIN")
     connection.execute("CREATE TABLE IF NOT EXISTS events (source TEXT NOT NULL, event TEXT NOT NULL, sound TEXT NOT NULL, PRIMARY KEY(source, event))")
     connection.execute("CREATE TABLE IF NOT EXISTS aliases (source TEXT NOT NULL, alias TEXT NOT NULL, event TEXT NOT NULL, PRIMARY KEY(source, alias))")
-    connection.execute("CREATE TABLE IF NOT EXISTS motifs (source TEXT PRIMARY KEY, notes TEXT NOT NULL, cooldown_seconds REAL NOT NULL DEFAULT 45)")
-    connection.execute("CREATE TABLE IF NOT EXISTS sounds (name TEXT PRIMARY KEY, notes TEXT NOT NULL)")
+    initialize_composition_schema(connection)
     connection.execute("CREATE TABLE IF NOT EXISTS motif_context (slot INTEGER PRIMARY KEY CHECK(slot=1), source TEXT NOT NULL, played_at REAL NOT NULL)")
     connection.execute("CREATE TABLE IF NOT EXISTS sound_within (sound TEXT PRIMARY KEY, played_at REAL NOT NULL)")
     if created:
