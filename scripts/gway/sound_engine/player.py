@@ -39,7 +39,7 @@ def play_pattern(name, *, pin, volume, backend, device, dry_run=False, pattern=N
     log_backend(f"sound={name} backend=gpio pin={pin} cwd={os.getcwd()} ok")
 
 
-def play_custom(name, pattern, args):
+def play_custom(pattern, args):
     # Retain the historical diagnostic name, without mutating the built-in catalogue.
     play_pattern("__custom_preview__", pin=args.pin, volume=args.volume,
                  backend=args.backend, device=args.device, dry_run=args.dry_run,

@@ -76,7 +76,7 @@ class SoundEngineExtractionTests(unittest.TestCase):
         args = SimpleNamespace(pin=18, volume=0.42, backend="gpio", device="", dry_run=True)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            player.play_custom("custom", ((440, 0.1, 0),), args)
+            player.play_custom(((440, 0.1, 0),), args)
         self.assertIn("__custom_preview__: source motif - 440Hz/100ms", out.getvalue())
         self.assertEqual(before, catalogue.PATTERNS)
 
@@ -87,7 +87,7 @@ class SoundEngineExtractionTests(unittest.TestCase):
              mock.patch.object(player, "log_backend"), \
              mock.patch.object(player, "play_audio_pattern", side_effect=RuntimeError("fake backend")) as backend:
             with self.assertRaisesRegex(RuntimeError, "fake backend"):
-                player.play_custom("custom", ((440, 0.1, 0),), args)
+                player.play_custom(((440, 0.1, 0),), args)
         backend.assert_called_once_with("__custom_preview__", ((440, 0.1, 0),),
                                         volume=0.42, device="")
         self.assertEqual(before, catalogue.PATTERNS)

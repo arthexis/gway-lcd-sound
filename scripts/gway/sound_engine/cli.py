@@ -106,7 +106,7 @@ def main(argv):
             if lock_info.st_uid != os.getuid() or lock_info.st_mode & 0o077 or not stat.S_ISREG(lock_info.st_mode):
                 parser.error("unsafe sound lock file")
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
-            repeat_playback(lambda: play_custom("sequence", pattern, args), args)
+            repeat_playback(lambda: play_custom(pattern, args), args)
         finally:
             os.close(lock_fd)
         return 0
@@ -116,7 +116,7 @@ def main(argv):
         try:
             raw = json.loads(args.pattern_json)
             pattern = tuple(tuple(note) for note in validate_sequence(raw))
-            repeat_playback(lambda: play_custom("preview", pattern, args), args)
+            repeat_playback(lambda: play_custom(pattern, args), args)
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             parser.error(str(exc))
         return 0
@@ -199,12 +199,12 @@ def main(argv):
                                  backend=args.backend, device=args.device, dry_run=args.dry_run,
                                  pattern=motif[0])
                 repeat_playback(lambda: (
-                    play_custom(requested, custom, args) if custom is not None else
+                    play_custom(custom, args) if custom is not None else
                     play_pattern(requested, pin=args.pin, volume=args.volume,
                                  backend=args.backend, device=args.device, dry_run=args.dry_run)), args)
         else:
             repeat_playback(lambda: (
-                play_custom(requested, custom, args) if custom is not None else
+                play_custom(custom, args) if custom is not None else
                 play_pattern(requested, pin=args.pin, volume=args.volume,
                              backend=args.backend, device=args.device, dry_run=args.dry_run)), args)
     play_within(requested, args, play_direct, motif_identity(args.motif) if args.motif else None)

@@ -45,7 +45,7 @@ def play_event(resolved, args):
                 custom = custom_pattern(resolved["sound"], db)
                 def play_one_event():
                     if custom is not None:
-                        play_custom(resolved["sound"], custom, args)
+                        play_custom(custom, args)
                     else:
                         play_pattern(resolved["sound"], pin=args.pin, volume=args.volume,
                                      backend=args.backend, device=args.device)
