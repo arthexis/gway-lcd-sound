@@ -18,8 +18,8 @@ from .runtime import gpio_wait_seconds, log_backend, mark_noise_alarm_suppressed
 
 def play_music_gpio(music, args):
     # Discovery must release the workdir lock before waiting for GPIO.
-    with gpio_workdir():
-        wait_for_gpio_ready(gpio_wait_seconds())
+    with gpio_workdir() as directory:
+        wait_for_gpio_ready(gpio_wait_seconds(), directory=directory)
         GPIO = load_gpio()
     next_suppression = 0.0
 
@@ -29,7 +29,7 @@ def play_music_gpio(music, args):
             mark_noise_alarm_suppressed("music", "gpio", ((frequency, duration, 0),))
             next_suppression = time.monotonic() + 1
         # play_interruptible already holds the GPIO playback lock here.
-        with gpio_workdir():
+        with gpio_workdir(directory):
             try:
                 configure_gpio(GPIO, args.pin)
                 play_tone(GPIO, args.pin, frequency, duration, args.volume)

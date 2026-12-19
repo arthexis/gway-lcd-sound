@@ -98,6 +98,20 @@ class SoundEngineExtractionTests(unittest.TestCase):
                 self.assertEqual(os.getcwd(), original)
                 reset.assert_called_once_with(hardware, 18)
 
+    def test_relative_gpio_workdir_is_not_resolved_again_inside_it(self):
+        original = os.getcwd()
+        relative = os.path.relpath(self.root / "relative-gpio", original)
+        with mock.patch.dict(os.environ, {"NODE_SOUND_GPIO_WORKDIR": relative}):
+            with gpio.gpio_workdir() as directory:
+                self.assertEqual(directory, str(self.root / "relative-gpio"))
+                with mock.patch.object(gpio, "ensure_gpio_workdir",
+                                       side_effect=AssertionError("resolved twice")) as resolve:
+                    gpio.gpio_ready_error(directory)
+                    resolve.assert_not_called()
+            with gpio.gpio_workdir(directory):
+                self.assertEqual(os.getcwd(), directory)
+        self.assertEqual(os.getcwd(), original)
+
     def test_music_gpio_workdir_restored(self):
         original = os.getcwd()
         directory = self.root / "music-gpio"
@@ -117,7 +131,7 @@ class SoundEngineExtractionTests(unittest.TestCase):
         def tone(*unused):
             self.assertEqual(os.getcwd(), str(directory))
 
-        with mock.patch.dict(os.environ, {"NODE_SOUND_GPIO_WORKDIR": str(directory)}), \
+        with mock.patch.dict(os.environ, {"NODE_SOUND_GPIO_WORKDIR": os.path.relpath(directory, original)}), \
              mock.patch.object(music_player, "wait_for_gpio_ready"), \
              mock.patch.object(music_player, "load_gpio", return_value=hardware), \
              mock.patch.object(music_player, "configure_gpio"), \

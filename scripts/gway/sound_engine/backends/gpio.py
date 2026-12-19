@@ -33,11 +33,12 @@ _WORKDIR_LOCK = threading.RLock()
 
 
 @contextmanager
-def gpio_workdir():
+def gpio_workdir(directory=None):
     with _WORKDIR_LOCK:
         original = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
         try:
-            directory = ensure_gpio_workdir()
+            if directory is None:
+                directory = ensure_gpio_workdir()
             os.chdir(directory)
             yield directory
         finally:
@@ -55,9 +56,12 @@ def load_gpio():
     return GPIO
 
 
-def gpio_ready_error():
+def gpio_ready_error(directory=None):
     try:
-        ensure_gpio_workdir()
+        if directory is None:
+            ensure_gpio_workdir()
+        elif not os.path.isdir(directory):
+            raise RuntimeError(f"GPIO workdir missing: {directory}")
     except Exception as exc:
         return f"GPIO workdir unavailable: {exc}"
     if not (os.path.exists("/dev/gpiomem") or os.path.exists("/dev/gpiochip0")):
@@ -69,12 +73,12 @@ def gpio_ready_error():
     return ""
 
 
-def wait_for_gpio_ready(timeout_seconds):
+def wait_for_gpio_ready(timeout_seconds, *, directory=None):
     deadline = time.monotonic() + max(0.0, timeout_seconds)
-    last_error = gpio_ready_error()
+    last_error = gpio_ready_error(directory)
     while last_error and time.monotonic() < deadline:
         time.sleep(0.15)
-        last_error = gpio_ready_error()
+        last_error = gpio_ready_error(directory)
     if last_error:
         raise RuntimeError(last_error)
 
@@ -121,7 +125,7 @@ def play_tone(GPIO, pin, frequency, duration, volume):
 
 def play_gpio_pattern(pattern, *, pin, volume):
     with gpio_workdir() as directory:
-        wait_for_gpio_ready(gpio_wait_seconds())
+        wait_for_gpio_ready(gpio_wait_seconds(), directory=directory)
         GPIO = load_gpio()
         try:
             configure_gpio(GPIO, pin)
