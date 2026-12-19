@@ -24,7 +24,7 @@ import time
 from secrets import token_urlsafe
 
 from .interaction import Interaction
-from .input_gpio import EdgeGPIO
+from .input_gpio import EdgeGPIO, InputLifecycle
 from .agentops import START, STOP
 
 VERSION = 1
@@ -142,7 +142,7 @@ class Invocation:
 
 
 class Broker:
-    def __init__(self, path, registry, *, sound=None, clock=time.monotonic):
+    def __init__(self, path, registry, *, sound=None, clock=time.monotonic, input_factory=None):
         self.path = Path(path)
         self.registry = registry
         self.sound = sound
@@ -173,10 +173,15 @@ class Broker:
         self.listener = None
         self.wake_in = self.wake_out = None
         self.lock_fd = None
-        self.gpio = None
+        self.input = InputLifecycle(input_factory or EdgeGPIO)
         self.thread = self.audio_thread = None
         self.bound = False
         self.ignore_until_release = False
+
+    @property
+    def gpio(self):
+        """Compatibility view of the currently owned input adapter."""
+        return self.input.adapter
 
     def start(self, *, gpio_chip=None, gpio_pin=17):
         try:
@@ -210,8 +215,7 @@ class Broker:
             self.listener.listen(MAX_CLIENTS)
             self.listener.setblocking(False)
             self.selector.register(self.listener, selectors.EVENT_READ, "accept")
-            if gpio_chip is not None:
-                self.gpio = EdgeGPIO(gpio_chip, gpio_pin, self.edge)
+            self.input.start(gpio_chip, gpio_pin, self.edge)
             self.audio_thread = threading.Thread(target=self._audio, daemon=True)
             self.audio_thread.start()
             self.thread = threading.Thread(target=self._run, daemon=True)
@@ -224,12 +228,7 @@ class Broker:
         self.stop.set()
         self._wake()
         self.redraw.set()
-        if self.gpio:
-            try:
-                self.gpio.close()
-            except Exception:
-                pass
-            self.gpio = None
+        self.input.close()
         if self.thread:
             self.thread.join(timeout=2)
         if self.audio_thread:

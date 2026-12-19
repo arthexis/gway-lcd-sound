@@ -31,3 +31,26 @@ class EdgeGPIO:
         if self.callback is not None:
             self.callback.cancel()
         self.api.gpiochip_close(self.handle)
+
+
+class InputLifecycle:
+    """Own an optional input adapter independently of broker transport."""
+
+    def __init__(self, factory=EdgeGPIO):
+        self.factory = factory
+        self.adapter = None
+
+    def start(self, chip, pin, callback):
+        if chip is not None:
+            if self.adapter is not None:
+                raise RuntimeError("GPIO input already started")
+            self.adapter = self.factory(chip, pin, callback)
+
+    def close(self):
+        adapter, self.adapter = self.adapter, None
+        if adapter is not None:
+            try:
+                adapter.close()
+            except Exception:
+                # Preserve broker shutdown even if hardware cleanup fails.
+                pass
