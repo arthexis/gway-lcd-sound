@@ -272,3 +272,131 @@ def test_agentops_base_and_voice_stop_gestures(host):
     move(broker, clock, observer, 15., True)
     move(broker, clock, observer, 16., False)
     assert broker.take_base_actions() == (STOP,)
+
+
+def test_input_lifecycle_health_and_failures():
+    from lcd_engine.input_gpio import InputLifecycle
+
+    clock = Clock()
+    edges = []
+    state = {"probe": None, "fail_start": True, "fail_close": False}
+
+    class Adapter:
+        def __init__(self, chip, pin, callback):
+            if state["fail_start"]:
+                raise OSError("claim failed")
+            self.callback = callback
+            self.closed = 0
+
+        def close(self):
+            self.closed += 1
+            if state["fail_close"]:
+                raise OSError("cleanup failed")
+
+    def probe(adapter):
+        if state["probe"] == "error":
+            raise OSError("probe failed")
+        return state["probe"]
+
+    lifecycle = InputLifecycle(Adapter, clock=clock, health_probe=probe)
+    lifecycle.start(None, 17, edges.append)
+    assert lifecycle.health()["channel"] == "inactive"
+    with pytest.raises(OSError):
+        lifecycle.start(0, 17, edges.append)
+    assert lifecycle.health()["failure"] == "OSError"
+    state["fail_start"] = False
+    clock.now = 10.
+    lifecycle.start(0, 17, edges.append)
+    adapter = lifecycle.adapter
+    assert lifecycle.health()["started_at_monotonic"] == 10.
+    assert lifecycle.health()["failure"] is None
+    with pytest.raises(RuntimeError):
+        lifecycle.start(0, 17, edges.append)
+    clock.now = 10000.
+    assert lifecycle.health()["channel"] == "unknown"
+    assert lifecycle.health()["last_edge_at_monotonic"] is None
+    adapter.callback(True)
+    assert edges == [True]
+    assert lifecycle.health()["last_edge_at_monotonic"] == 10000.
+    for value, expected in [(True, "available"), (False, "unavailable"),
+                            (None, "unknown"), ("error", "unknown")]:
+        state["probe"] = value
+        assert lifecycle.health()["channel"] == expected
+    assert lifecycle.health()["probe_error"] == "OSError"
+    state["fail_close"] = True
+    lifecycle.close()
+    lifecycle.close()
+    assert adapter.closed == 1
+    assert lifecycle.health()["channel"] == "inactive"
+    assert lifecycle.health()["failure"] == "OSError"
+
+
+def test_gpio_adapter_held_button_and_claim_failure(monkeypatch):
+    from types import SimpleNamespace
+    from lcd_engine.input_gpio import EdgeGPIO
+
+    events, closed, cancelled, callbacks = [], [], [], []
+    api = SimpleNamespace(
+        BOTH_EDGES=3, SET_PULL_UP=1,
+        gpiochip_open=lambda chip: 42,
+        gpio_claim_alert=lambda *args: None,
+        gpio_set_debounce_micros=lambda *args: None,
+        gpio_read=lambda *args: 0,
+        gpiochip_close=closed.append,
+    )
+
+    def register(handle, pin, mode, callback):
+        callbacks.append(callback)
+        return SimpleNamespace(cancel=lambda: cancelled.append(True))
+
+    api.callback = register
+    monkeypatch.setitem(sys.modules, "lgpio", api)
+    adapter = EdgeGPIO(0, 17, events.append)
+    edge = callbacks[0]
+    for level in (0, 2, 1):
+        edge(0, 17, level, 0)
+    assert events == []
+    for level in (0, 1):
+        edge(0, 17, level, 0)
+    assert events == [True, False]
+    adapter.close()
+    assert cancelled == [True]
+    assert closed == [42]
+
+    def fail(*args):
+        raise OSError("claim failed")
+
+    api.gpio_claim_alert = fail
+    with pytest.raises(OSError):
+        EdgeGPIO(0, 17, events.append)
+    assert closed == [42, 42]
+
+
+def test_broker_input_health_status(tmp_path):
+    clock = Clock()
+    callbacks = []
+
+    class Adapter:
+        def __init__(self, chip, pin, callback):
+            callbacks.append(callback)
+
+        def close(self):
+            pass
+
+    broker = Broker(tmp_path / "broker.sock", {}, clock=clock,
+                    input_factory=Adapter, input_health_probe=lambda adapter: False)
+    broker.start(gpio_chip=0)
+    try:
+        peer = Peer(broker.path)
+        try:
+            status = peer.request("status")
+            assert status["gpio"] is True
+            assert status["input_health"]["channel"] == "unavailable"
+            clock.now = 1.
+            callbacks[0](True)
+            assert peer.request("status")["input_health"]["last_edge_at_monotonic"] == 1.
+        finally:
+            peer.close()
+    finally:
+        broker.close()
+    assert broker.gpio is None
