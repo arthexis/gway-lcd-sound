@@ -15,7 +15,7 @@ from sound_sequence import validate as validate_sequence, parse_sequence
 
 from . import mute as sound_mute
 from .catalogue import DESCRIPTIONS, PATTERNS
-from .event_store import DEFAULT_EVENT_DB, custom_pattern, event_database, motif_for, motif_identity, resolve_event
+from .event_store import default_event_db, custom_pattern, event_session, motif_for, motif_identity, resolve_event
 from .event_player import play_event, play_within
 from .music_player import music_main
 from .player import play_custom, play_pattern
@@ -48,7 +48,7 @@ def build_parser():
     parser.add_argument("--event", help="Producer-owned event name")
     parser.add_argument("--source", help="Producer identity for event lookup")
     parser.add_argument("--resolve", action="store_true", help="Print event resolution as JSON without playback")
-    parser.add_argument("--event-db", default=DEFAULT_EVENT_DB, help="SQLite event mapping path")
+    parser.add_argument("--event-db", default=default_event_db(), help="SQLite event mapping path")
     parser.add_argument("--pin", type=int, default=default_pin(), help="BCM GPIO pin, default 18")
     parser.add_argument("--volume", type=float, default=0.42, help="0.0-1.0, default 0.42")
     parser.add_argument("--pause", type=float, default=0.35, help="seconds between repeats or sounds (0-3)")
@@ -125,7 +125,7 @@ def main(argv):
             parser.error("--repeat requires playback")
         if args.event or args.motif or args.sound != "list":
             parser.error("--list-motifs cannot be combined with playback")
-        with event_database(args.event_db) as db:
+        with event_session(args.event_db) as db:
             print(json.dumps([row[0] for row in db.execute("SELECT source FROM motifs ORDER BY source")]))
         return 0
     if args.motif and args.event:
@@ -138,7 +138,7 @@ def main(argv):
         parser.error("--source requires --event")
     if args.event:
         try:
-            with event_database(args.event_db) as db:
+            with event_session(args.event_db) as db:
                 resolved = resolve_event(args.source, args.event, db)
         except (sqlite3.Error, ValueError, OSError) as exc:
             parser.error(f"cannot resolve event: {exc}")
@@ -148,7 +148,7 @@ def main(argv):
         if resolved["sound"] is None:
             # Unknown events stay silent, not an implicit 'ok' beep.
             return 0
-        with event_database(args.event_db) as db:
+        with event_session(args.event_db) as db:
             event_motif = motif_identity(resolved["source"])
             if motif_for(event_motif, db) is None:
                 event_motif = None
@@ -178,7 +178,7 @@ def main(argv):
             if index + 1 < len(names) and not args.dry_run and args.pause > 0 and not playback_muted():
                 time.sleep(args.pause)
         return 0
-    with event_database(args.event_db) as db:
+    with event_session(args.event_db) as db:
         custom = custom_pattern(requested, db)
     if requested == "alert" and custom is None:
         requested = "attention"
@@ -186,7 +186,7 @@ def main(argv):
         parser.error(f"unknown sound: {requested}")
     def play_direct():
         if args.motif:
-            with event_database(args.event_db) as db:
+            with event_session(args.event_db) as db:
                 motif = motif_for(args.motif, db)
                 if motif is None:
                     parser.error("unknown motif")

@@ -13,7 +13,7 @@ from unittest import mock
 
 GWAY = Path(__file__).resolve().parents[1] / "scripts" / "gway"
 sys.path.insert(0, str(GWAY))
-from sound_engine import catalogue, music_player, player, runtime  # noqa: E402
+from sound_engine import catalogue, event_store, music_player, player, runtime  # noqa: E402
 from sound_engine.backends import gpio  # noqa: E402
 
 
@@ -148,6 +148,20 @@ class SoundEngineExtractionTests(unittest.TestCase):
                 music_player.play_music_gpio(music, args)
             self.assertEqual(os.getcwd(), original)
             self.assertEqual(reset.call_count, 3)
+
+    def test_event_session_closes_and_rolls_back(self):
+        path = self.root / "events.sqlite3"
+        with mock.patch.dict(os.environ, {"GWAY_SOUND_EVENT_DB": str(path)}):
+            with event_store.event_session() as db:
+                db.execute("INSERT INTO sounds VALUES (?, ?)", ("custom", "[]"))
+            with self.assertRaisesRegex(RuntimeError, "rollback"):
+                with event_store.event_session() as db:
+                    db.execute("DELETE FROM sounds WHERE name='custom'")
+                    raise RuntimeError("rollback")
+            with event_store.event_session() as db:
+                self.assertEqual(db.execute("SELECT name FROM sounds").fetchone(), ("custom",))
+            with self.assertRaisesRegex(Exception, "closed"):
+                db.execute("SELECT 1")
 
     def test_runtime_settings_follow_environment_after_import(self):
         with mock.patch.dict(os.environ, {"NODE_SOUND_GPIO_PIN": "23",

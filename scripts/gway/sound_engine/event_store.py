@@ -1,5 +1,6 @@
 """SQLite event resolution, factory data and source motif definitions."""
 
+from contextlib import contextmanager
 import json
 import math
 import os
@@ -7,11 +8,16 @@ import sqlite3
 
 from .catalogue import PATTERNS
 
-DEFAULT_EVENT_DB = os.environ.get(
-    "GWAY_SOUND_EVENT_DB",
-    os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
-                 "gway-sound", "events.sqlite3"),
-)
+def default_event_db():
+    return os.environ.get(
+        "GWAY_SOUND_EVENT_DB",
+        os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
+                     "gway-sound", "events.sqlite3"),
+    )
+
+
+# Compatibility for callers importing the historical constant.
+DEFAULT_EVENT_DB = default_event_db()
 # Source owns event names. The engine owns their audio mapping.
 DEFAULT_EVENTS = (
     ("codex", "SessionStart", "notice"),
@@ -93,8 +99,10 @@ DEFAULT_EVENTS = (
 )
 
 
-def event_database(path=DEFAULT_EVENT_DB):
+def event_database(path=None):
     """Open private SQLite mapping; seed only on first creation."""
+    if path is None:
+        path = default_event_db()
     directory = os.path.dirname(os.path.abspath(path))
     os.makedirs(directory, mode=0o700, exist_ok=True)
     if os.stat(directory).st_mode & 0o077:
@@ -103,8 +111,31 @@ def event_database(path=DEFAULT_EVENT_DB):
         raise ValueError("sound event database must not be symlinked")
     created = not os.path.exists(path)
     connection = sqlite3.connect(path, timeout=5)
-    if created:
-        os.chmod(path, 0o600)
+    try:
+        if created:
+            os.chmod(path, 0o600)
+        with connection:
+            initialize_event_database(connection, created=created)
+    except BaseException:
+        connection.close()
+        raise
+    return connection
+
+
+@contextmanager
+def event_session(path=None):
+    """Own a connection and commit or roll back before closing it."""
+    connection = event_database(path)
+    try:
+        with connection:
+            yield connection
+    finally:
+        connection.close()
+
+
+def initialize_event_database(connection, *, created=False):
+    """Initialize existing schema and factory data in the caller's transaction."""
+    connection.execute("BEGIN")
     connection.execute("CREATE TABLE IF NOT EXISTS events (source TEXT NOT NULL, event TEXT NOT NULL, sound TEXT NOT NULL, PRIMARY KEY(source, event))")
     connection.execute("CREATE TABLE IF NOT EXISTS aliases (source TEXT NOT NULL, alias TEXT NOT NULL, event TEXT NOT NULL, PRIMARY KEY(source, alias))")
     connection.execute("CREATE TABLE IF NOT EXISTS motifs (source TEXT PRIMARY KEY, notes TEXT NOT NULL, cooldown_seconds REAL NOT NULL DEFAULT 45)")
@@ -159,8 +190,6 @@ def event_database(path=DEFAULT_EVENT_DB):
         if current_github == default_github or (current_github and json.loads(current_github[0]) == new_factory_motifs["github"] and current_github[1] == 45):
             connection.execute("UPDATE motifs SET notes=?, cooldown_seconds=? WHERE source='github'", legacy)
         connection.execute("DELETE FROM motifs WHERE source='github-actions'")
-    connection.commit()
-    return connection
 
 
 def custom_pattern(name, db):
