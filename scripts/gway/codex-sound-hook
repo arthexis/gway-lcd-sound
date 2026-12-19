@@ -35,7 +35,16 @@ if command -v flock >/dev/null 2>&1; then
   fi
 fi
 
-sound_bin="${CODEX_SOUND_HOOK_SOUND_BIN:-/usr/local/bin/sound}"
+# The hook is installed through a public symlink to a versioned release.
+# Resolve that release's own local playback command, not a legacy system link
+# or a PATH-dependent command. An explicit operator override still wins.
+if [[ -n "${CODEX_SOUND_HOOK_SOUND_BIN:-}" ]]; then
+  sound_bin="$CODEX_SOUND_HOOK_SOUND_BIN"
+elif hook_path="$(readlink -f -- "${BASH_SOURCE[0]}")" && [[ -n "$hook_path" ]]; then
+  sound_bin="$(dirname -- "$hook_path")/sound.sh"
+else
+  sound_bin=""
+fi
 
 if [[ -x "$sound_bin" ]]; then
   if timeout "$play_timeout" "$sound_bin" "$sound" --volume "$volume" >>"$log_file" 2>&1; then
@@ -44,6 +53,9 @@ if [[ -x "$sound_bin" ]]; then
     rc=$?
     printf '%s event=%s sound=%s playback=failed rc=%s timeout=%s\n' "$(date --iso-8601=seconds 2>/dev/null || date)" "$event" "$sound" "$rc" "$play_timeout" >>"$log_file" 2>/dev/null || true
   fi
+else
+  # Preserve best-effort hook semantics, but do not report a silent no-op.
+  printf '%s event=%s sound=%s playback=failed rc=127 reason=executable-unavailable\n' "$(date --iso-8601=seconds 2>/dev/null || date)" "$event" "$sound" >>"$log_file" 2>/dev/null || true
 fi
 
 printf '%s event=%s sound=%s done\n' "$(date --iso-8601=seconds 2>/dev/null || date)" "$event" "$sound" >>"$log_file" 2>/dev/null || true
