@@ -13,10 +13,15 @@ from sound_gpio_lock import playback_lock, play_interruptible
 from sound_music import load_music, run_music_process
 
 from .backends.audio import audio_commands, audio_env, render_wave
-from .backends.gpio import configure_gpio, load_gpio, play_tone, reset_gpio, wait_for_gpio_ready
+from .backends.gpio import configure_gpio, gpio_workdir, load_gpio, play_tone, reset_gpio, wait_for_gpio_ready
 from .runtime import GPIO_WAIT_SECONDS, log_backend, mark_noise_alarm_suppressed, playback_muted
 
 def play_music_gpio(music, args):
+    with gpio_workdir():
+        return _play_music_gpio(music, args)
+
+
+def _play_music_gpio(music, args):
     # Hardware discovery happens before taking any playback lock.
     wait_for_gpio_ready(GPIO_WAIT_SECONDS)
     GPIO = load_gpio()

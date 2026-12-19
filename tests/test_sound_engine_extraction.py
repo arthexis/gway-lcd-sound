@@ -13,7 +13,8 @@ from unittest import mock
 
 GWAY = Path(__file__).resolve().parents[1] / "scripts" / "gway"
 sys.path.insert(0, str(GWAY))
-from sound_engine import catalogue, player  # noqa: E402
+from sound_engine import catalogue, music_player, player  # noqa: E402
+from sound_engine.backends import gpio  # noqa: E402
 
 
 class SoundEngineExtractionTests(unittest.TestCase):
@@ -70,6 +71,45 @@ class SoundEngineExtractionTests(unittest.TestCase):
                 module = self.run_sound(args, module=True)
                 self.assertEqual((legacy.returncode, legacy.stdout, legacy.stderr),
                                  (module.returncode, module.stdout, module.stderr))
+
+    def test_gpio_workdir_restored_after_playback_and_failure(self):
+        original = os.getcwd()
+        directory = self.root / "gpio"
+        hardware = mock.Mock()
+        for failure in (None, RuntimeError("fake tone failure")):
+            with self.subTest(failure=failure), \
+                 mock.patch.dict(os.environ, {"NODE_SOUND_GPIO_WORKDIR": str(directory)}), \
+                 mock.patch.object(gpio, "wait_for_gpio_ready"), \
+                 mock.patch.object(gpio, "load_gpio", return_value=hardware), \
+                 mock.patch.object(gpio, "configure_gpio"), \
+                 mock.patch.object(gpio, "reset_gpio") as reset, \
+                 mock.patch.object(gpio, "play_tone") as tone:
+                def play(*args):
+                    self.assertEqual(os.getcwd(), str(directory))
+                    if failure:
+                        raise failure
+                tone.side_effect = play
+                if failure:
+                    with self.assertRaisesRegex(RuntimeError, "fake tone failure"):
+                        gpio.play_gpio_pattern(((440, 0.1, 0),), pin=18, volume=0.42)
+                else:
+                    self.assertEqual(gpio.play_gpio_pattern(
+                        ((440, 0.1, 0),), pin=18, volume=0.42), str(directory))
+                self.assertEqual(os.getcwd(), original)
+                reset.assert_called_once_with(hardware, 18)
+
+    def test_music_gpio_workdir_restored(self):
+        original = os.getcwd()
+        directory = self.root / "music-gpio"
+        with mock.patch.dict(os.environ, {"NODE_SOUND_GPIO_WORKDIR": str(directory)}), \
+             mock.patch.object(music_player, "_play_music_gpio") as playback:
+            def play(*args):
+                self.assertEqual(os.getcwd(), str(directory))
+                raise RuntimeError("fake music failure")
+            playback.side_effect = play
+            with self.assertRaisesRegex(RuntimeError, "fake music failure"):
+                music_player.play_music_gpio(None, None)
+        self.assertEqual(os.getcwd(), original)
 
     def test_custom_preview_does_not_mutate_builtin_catalogue(self):
         before = dict(catalogue.PATTERNS)

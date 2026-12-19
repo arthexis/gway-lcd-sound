@@ -1,7 +1,5 @@
 """Coordinate earcon playback without exposing hardware to producers."""
 
-import os
-
 from sound_gpio_lock import alert_playback
 
 from .backends.audio import play_audio_pattern
@@ -35,8 +33,8 @@ def play_pattern(name, *, pin, volume, backend, device, dry_run=False, pattern=N
         if playback_muted():
             return
         mark_noise_alarm_suppressed(name, backend, pattern)
-        play_gpio_pattern(pattern, pin=pin, volume=volume)
-    log_backend(f"sound={name} backend=gpio pin={pin} cwd={os.getcwd()} ok")
+        directory = play_gpio_pattern(pattern, pin=pin, volume=volume)
+    log_backend(f"sound={name} backend=gpio pin={pin} cwd={directory} ok")
 
 
 def play_custom(pattern, args):

@@ -1,7 +1,9 @@
 """GPIO PWM output with lazy hardware discovery and explicit pin cleanup."""
 
+from contextlib import contextmanager
 import os
 import tempfile
+import threading
 import time
 
 from ..runtime import GPIO_WAIT_SECONDS, MAX_DUTY_CYCLE, clamp
@@ -20,11 +22,29 @@ def ensure_gpio_workdir():
         try:
             os.makedirs(candidate, mode=0o700, exist_ok=True)
             os.chmod(candidate, 0o700)
-            os.chdir(candidate)
-            return candidate
+            return os.path.abspath(candidate)
         except Exception as exc:
             last_error = f"{candidate}: {exc}"
     raise RuntimeError(f"no writable GPIO workdir available: {last_error}")
+
+
+# Serialize engine-owned directory changes; cwd is process-wide.
+_WORKDIR_LOCK = threading.RLock()
+
+
+@contextmanager
+def gpio_workdir():
+    with _WORKDIR_LOCK:
+        original = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            directory = ensure_gpio_workdir()
+            os.chdir(directory)
+            yield directory
+        finally:
+            try:
+                os.fchdir(original)
+            finally:
+                os.close(original)
 
 
 def load_gpio():
@@ -100,14 +120,15 @@ def play_tone(GPIO, pin, frequency, duration, volume):
 
 
 def play_gpio_pattern(pattern, *, pin, volume):
-    ensure_gpio_workdir()
-    wait_for_gpio_ready(GPIO_WAIT_SECONDS)
-    GPIO = load_gpio()
-    try:
-        configure_gpio(GPIO, pin)
-        for frequency, duration, pause in pattern:
-            play_tone(GPIO, pin, frequency, duration, volume)
-            if pause > 0:
-                time.sleep(pause)
-    finally:
-        reset_gpio(GPIO, pin)
+    with gpio_workdir() as directory:
+        wait_for_gpio_ready(GPIO_WAIT_SECONDS)
+        GPIO = load_gpio()
+        try:
+            configure_gpio(GPIO, pin)
+            for frequency, duration, pause in pattern:
+                play_tone(GPIO, pin, frequency, duration, volume)
+                if pause > 0:
+                    time.sleep(pause)
+        finally:
+            reset_gpio(GPIO, pin)
+    return directory
