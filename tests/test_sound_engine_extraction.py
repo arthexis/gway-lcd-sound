@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sqlite3
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -148,6 +149,24 @@ class SoundEngineExtractionTests(unittest.TestCase):
                 music_player.play_music_gpio(music, args)
             self.assertEqual(os.getcwd(), original)
             self.assertEqual(reset.call_count, 3)
+
+    def test_legacy_editor_database_survives_engine_initialization(self):
+        path = self.root / "events.sqlite3"
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TABLE sounds (name TEXT PRIMARY KEY, notes TEXT NOT NULL)")
+            db.execute("CREATE TABLE motifs (source TEXT PRIMARY KEY, notes TEXT NOT NULL, cooldown_seconds REAL NOT NULL DEFAULT 45)")
+            db.execute("INSERT INTO sounds VALUES (?, ?)", ("custom", '[[440, 0.1, 0]]'))
+            db.execute("INSERT INTO motifs VALUES (?, ?, ?)", ("codex", '[[550, 0.2, 0]]', 17))
+        path.chmod(0o600)
+        for expected in ("ok", "custom"):
+            with event_store.event_session(path) as db:
+                self.assertEqual(event_store.custom_pattern("custom", db), ((440, 0.1, 0),))
+                self.assertEqual(event_store.motif_for("codex", db), (((550, 0.2, 0),), 17))
+                self.assertEqual(event_store.resolve_event("codex", "Stop", db)["sound"], expected)
+                db.execute("UPDATE events SET sound='custom' WHERE source='codex' AND event='Stop'")
+            with event_store.event_session(path, editor=True) as db:
+                self.assertEqual(db.execute("SELECT sound FROM events WHERE source='codex' AND event='Stop'").fetchone(), ("custom",))
+        self.assertEqual(path.stat().st_mode & 0o077, 0)
 
     def test_event_session_closes_and_rolls_back(self):
         path = self.root / "events.sqlite3"
