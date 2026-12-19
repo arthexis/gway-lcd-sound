@@ -142,7 +142,7 @@ class Invocation:
 
 
 class Broker:
-    def __init__(self, path, registry, *, sound=None, clock=time.monotonic, input_factory=None):
+    def __init__(self, path, registry, *, sound=None, clock=time.monotonic, input_factory=None, input_health_probe=None):
         self.path = Path(path)
         self.registry = registry
         self.sound = sound
@@ -173,7 +173,8 @@ class Broker:
         self.listener = None
         self.wake_in = self.wake_out = None
         self.lock_fd = None
-        self.input = InputLifecycle(input_factory or EdgeGPIO)
+        self.input = InputLifecycle(input_factory or EdgeGPIO, clock=clock,
+                                    health_probe=input_health_probe)
         self.thread = self.audio_thread = None
         self.bound = False
         self.ignore_until_release = False
@@ -532,7 +533,8 @@ class Broker:
         if op not in allowed or set(doc) - allowed[op] - {"version", "op"}:
             raise ValueError("invalid operation fields")
         if op == "status":
-            return {"gpio": self.gpio is not None, "modal": self.state.modal is not None,
+            return {"gpio": self.gpio is not None, "input_health": self.input.health(),
+                    "modal": self.state.modal is not None,
                     "queued": len(self.messages), "registered": sorted(self.handlers),
                     "last_gesture": self.last_gesture,
                     "last_feedback": self.last_feedback, "press_count": self.press_count,
