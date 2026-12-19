@@ -1,1 +1,1 @@
-"""GWAY audio monitoring internals; no background services."""
+"""GWAY local audio playback and monitoring internals; no background services."""

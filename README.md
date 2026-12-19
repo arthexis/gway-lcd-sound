@@ -87,6 +87,18 @@ main pushes. It requires no I²C, GPIO, audio equipment or self-hosted runner.
 Chunk 1 preserves all production scripts; later refactors should extend the
 contracts before moving implementation code.
 
+## Local sound engine internals
+
+The release-owned `sound.sh` remains the compatibility launcher, including
+mute/status dispatch and legacy GPIO cleanup for playback. The Python engine
+lives in `scripts/gway/sound_engine/`: `cli` parses the existing command line,
+`catalogue` supplies built-in patterns, `event_store` owns the playback mapping
+and motif definitions, `event_player` owns event/cooldown coordination, and
+`player` / `backends` and `music_player` handle local output. Custom patterns
+and motifs pass explicit note data to the player instead of temporarily
+modifying the built-in catalogue. Existing SQLite tables and CLI contracts
+are unchanged.
+
 ## S1 — Event-aware `sound`
 
 The existing `sound ok` / `sound warning` vocabulary remains intact.
