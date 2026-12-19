@@ -46,7 +46,7 @@ def safe_name(name):
     return "github" if name == "github" or name.startswith("github-") else name
 
 def save(path, kind, name, notes, cooldown=45, overwrite=False):
-    notes = validate(notes)
+    payload = encode_notes(notes)
     name = safe_name(name)
     if not 0 <= cooldown <= 3600:
         raise ValueError("cooldown must be 0-3600 seconds")
@@ -56,9 +56,9 @@ def save(path, kind, name, notes, cooldown=45, overwrite=False):
         if existing and not overwrite:
             raise ValueError(f"{kind} '{name}' already exists; use --overwrite")
         if kind == "motif":
-            db.execute("INSERT INTO motifs(source,notes,cooldown_seconds) VALUES(?,?,?) ON CONFLICT(source) DO UPDATE SET notes=excluded.notes,cooldown_seconds=excluded.cooldown_seconds", (name,encode_notes(notes),cooldown))
+            db.execute("INSERT INTO motifs(source,notes,cooldown_seconds) VALUES(?,?,?) ON CONFLICT(source) DO UPDATE SET notes=excluded.notes,cooldown_seconds=excluded.cooldown_seconds", (name,payload,cooldown))
         else:
-            db.execute("INSERT INTO sounds(name,notes) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET notes=excluded.notes", (name,encode_notes(notes)))
+            db.execute("INSERT INTO sounds(name,notes) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET notes=excluded.notes", (name,payload))
 
 def load(path, kind, name):
     name = safe_name(name)
