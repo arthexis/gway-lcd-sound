@@ -13,7 +13,7 @@ from unittest import mock
 
 GWAY = Path(__file__).resolve().parents[1] / "scripts" / "gway"
 sys.path.insert(0, str(GWAY))
-from sound_engine import catalogue, player
+from sound_engine import catalogue, player  # noqa: E402
 
 
 class SoundEngineExtractionTests(unittest.TestCase):
