@@ -1,0 +1,245 @@
+"""Hardware-free transaction and recovery contracts using real symlinks and state."""
+from __future__ import annotations
+
+import importlib
+import os
+from pathlib import Path
+import subprocess
+import sys
+import json
+import tempfile
+import unittest
+from unittest.mock import patch
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
+    activation = importlib.import_module("release_activation")
+    pre = importlib.import_module("release_preflight")
+    prune = importlib.import_module("release_prune")
+
+
+@unittest.skipIf(os.geteuid() == 0, "requires the non-root release owner")
+class ActivationTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        env = patch.dict(os.environ, {"HOME": str(self.home)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.prefix = self.home / ".local/share/gway-lcd-sound"
+        self.bin = self.home / ".local/bin"
+        self.unit = self.home / ".config/systemd/user"
+        self.layout = activation.Layout(self.home, self.prefix, self.bin, self.unit, canonical=True)
+        self.old = self.release("a")
+        self.new = self.release("b")
+        self.older = self.release("c")
+        self.bin.mkdir(parents=True)
+        self.unit.mkdir(parents=True)
+
+    def release(self, character, *, public=True):
+        target = self.layout.releases / (character * 12)
+        for file in pre.EXECUTABLES:
+            path = target / file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("#!/bin/sh\nexit 0\n")
+            path.chmod(0o755)
+        for relative, content in ((pre.OBSERVER, "ExecStart=observer --notification-mode shadow\n"),
+                                  (pre.MANPAGE, "manual\n")):
+            path = target / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+        if public:
+            (target / pre.MARKER).write_text("contract")
+        return target
+
+    def renderer(self):
+        (self.unit / activation.RENDERER).touch()
+        fake = self.home / "fake-bin"
+        fake.mkdir()
+        systemctl = fake / "systemctl"
+        systemctl.write_text("""#!/bin/sh
+case "$2" in
+  show) printf 'LoadState=loaded\\nActiveState=%s\\n' "$(cat "$HOME/state")";;
+  restart) echo restart >> "$HOME/restarts"; test ! -e "$HOME/restart-failure";;
+  is-active) test ! -e "$HOME/health-failure";;
+  *) exit 99;;
+esac
+""")
+        systemctl.chmod(0o755)
+        os.environ["PATH"] = f"{fake}:{os.environ['PATH']}"
+        (self.home / "state").write_text("active")
+
+    def restarts(self):
+        path = self.home / "restarts"
+        return len(path.read_text().splitlines()) if path.exists() else 0
+
+    def states(self, layout=None):
+        layout = layout or self.layout
+        result = {}
+        for key, path in layout.link_paths().items():
+            if path.is_symlink():
+                result[key] = os.readlink(path)
+            elif path.exists():
+                result[key] = "external"
+            else:
+                result[key] = None
+        return result
+
+    def test_first_install_drift_repair_and_unchanged_are_sender_only(self):
+        external = self.bin / "sound"
+        external.symlink_to("/bin/true")
+        first = activation.activate(self.layout, self.old)
+        self.assertTrue(first["changed"])
+        self.assertFalse(first["renderer_restarted"])
+        self.assertEqual(self.layout.current.resolve(), self.old)
+        self.assertEqual(os.readlink(external), "/bin/true")
+        self.assertFalse(activation.activate(self.layout, self.old)["changed"])
+        observer = self.unit / Path(pre.OBSERVER).name
+        observer.unlink()
+        repair = activation.activate(self.layout, self.old)
+        self.assertTrue(repair["changed"])
+        self.assertFalse(repair["renderer_restarted"])
+        self.assertTrue(observer.is_file())
+        self.assertFalse(self.layout.journal.exists())
+
+    def test_first_install_link_failure_compensates_all_changes(self):
+        actual = activation.change_link
+        def fail(layout, journal, entry, *, reverse=False):
+            actual(layout, journal, entry, reverse=reverse)
+            if not reverse and entry["key"] == "command:gway-app-observer":
+                raise OSError("injected link failure")
+        before = self.states()
+        with patch.object(activation, "change_link", side_effect=fail):
+            with self.assertRaisesRegex(OSError, "injected"):
+                activation.activate(self.layout, self.old)
+        self.assertEqual(self.states(), before)
+        self.assertFalse(self.layout.journal.exists())
+
+    def test_upgrade_post_cutover_failure_restores_original_links(self):
+        activation.activate(self.layout, self.old)
+        missing = self.bin / "gway-app-observer"
+        missing.unlink()
+        divergent = self.bin / "gway-lcd-sound"
+        divergent.unlink()
+        divergent.symlink_to("/not-our-release")
+        before = self.states()
+        with patch.object(activation, "verify_active", side_effect=ValueError("injected verify failure")):
+            with self.assertRaisesRegex(ValueError, "injected verify"):
+                activation.activate(self.layout, self.new)
+        self.assertEqual(self.states(), before)
+        self.assertEqual(self.layout.current.resolve(), self.old)
+        self.assertFalse(self.layout.journal.exists())
+
+    def test_interrupted_cutover_journal_blocks_prune_then_recovers(self):
+        activation.activate(self.layout, self.old)
+        code = ("import os,sys; from pathlib import Path; import release_activation as a; "
+                "layout=a.Layout(*map(Path,sys.argv[1:5]),canonical=True); "
+                "a.verify_active=lambda *args: os._exit(73); a.activate(layout,Path(sys.argv[5]))")
+        env = {**os.environ, "PYTHONPATH": str(SCRIPTS)}
+        interrupted = subprocess.run([sys.executable, "-c", code, str(self.home), str(self.prefix),
+                                      str(self.bin), str(self.unit), str(self.new)], env=env,
+                                     capture_output=True, timeout=10)
+        self.assertEqual(interrupted.returncode, 73, interrupted.stderr)
+        self.assertTrue(self.layout.journal.is_file())
+        self.assertEqual(self.layout.current.resolve(), self.new)
+        report = prune.inventory(self.prefix)
+        self.assertTrue(any("activation journal" in item for item in report["errors"]))
+        self.assertEqual(report["candidates"], [])
+        recovered = activation.activate(self.layout, self.new)
+        self.assertTrue(recovered["changed"] and recovered["recovered"])
+        self.assertEqual(self.layout.current.resolve(), self.new)
+        self.assertFalse(self.layout.journal.exists())
+
+    def test_unexpected_change_blocks_compensation_without_overwrite(self):
+        activation.activate(self.layout, self.old)
+        missing = self.bin / "gway-app-observer"
+        missing.unlink()
+        with patch.object(activation, "verify_active", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                activation.activate(self.layout, self.new)
+        missing.unlink()
+        missing.symlink_to("/different-operator-owned-target")
+        before = self.states()
+        with self.assertRaisesRegex(ValueError, "outside journal"):
+            activation.activate(self.layout, self.new)
+        self.assertEqual(self.states(), before)
+        self.assertTrue(self.layout.journal.exists())
+
+    def test_temporary_link_interruption_is_cleaned_by_recovery(self):
+        entries = activation.plan(self.layout, self.old)
+        journal = activation.validate_journal(self.layout, {
+            "schema": 1, "id": "e" * 32, "layout": self.layout.identity(), "links": entries,
+        })
+        activation.private_bytes(self.layout.journal, json.dumps(journal).encode())
+        first = entries[0]
+        path = self.layout.link_paths()[first["key"]]
+        temp = activation.temp_link(path, journal["id"])
+        temp.symlink_to(first["after"])
+        self.assertTrue(activation.recover(self.layout))
+        self.assertFalse(temp.is_symlink())
+        self.assertFalse(self.layout.current.exists())
+
+    def test_renderer_retry_is_durable_and_same_sha_does_not_restart_twice(self):
+        self.renderer()
+        (self.home / "restart-failure").touch()
+        with self.assertRaises(subprocess.CalledProcessError):
+            activation.activate(self.layout, self.old)
+        self.assertEqual(self.layout.current.resolve(), self.old)
+        self.assertFalse(self.layout.journal.exists())
+        self.assertEqual(self.layout.marker.read_bytes(), activation.MARKER_BYTES)
+        self.assertEqual(self.restarts(), 1)
+        (self.home / "restart-failure").unlink()
+        (self.home / "health-failure").touch()
+        with self.assertRaises(subprocess.CalledProcessError):
+            activation.activate(self.layout, self.old)
+        self.assertTrue(self.layout.marker.exists())
+        self.assertEqual(self.restarts(), 2)
+        (self.home / "health-failure").unlink()
+        self.assertTrue(activation.activate(self.layout, self.old)["renderer_restarted"])
+        self.assertFalse(self.layout.marker.exists())
+        self.assertEqual(self.restarts(), 3)
+        self.assertFalse(activation.activate(self.layout, self.old)["changed"])
+        self.assertEqual(self.restarts(), 3)
+
+    def test_active_renderer_obligation_survives_compensation(self):
+        self.renderer()
+        activation.activate(self.layout, self.old)
+        with patch.object(activation, "verify_active", side_effect=ValueError("broken cutover")):
+            with self.assertRaisesRegex(ValueError, "broken cutover"):
+                activation.activate(self.layout, self.new)
+        self.assertEqual(self.layout.current.resolve(), self.old)
+        self.assertTrue(self.layout.marker.is_file())
+        self.assertEqual(self.restarts(), 1)
+        activation.activate(self.layout, self.new)
+        self.assertFalse(self.layout.marker.exists())
+        self.assertEqual(self.restarts(), 2)
+
+    def test_pending_marker_cannot_be_suppressed_or_sent_to_absent_unit(self):
+        activation.activate(self.layout, self.old)
+        activation.private_bytes(self.layout.marker, activation.MARKER_BYTES)
+        with self.assertRaisesRegex(ValueError, "cannot suppress"):
+            activation.activate(self.layout, self.new, no_restart=True)
+        with self.assertRaisesRegex(ValueError, "unit is absent"):
+            activation.activate(self.layout, self.new)
+        self.assertEqual(self.layout.current.resolve(), self.old)
+        self.assertTrue(self.layout.marker.exists())
+
+    def test_compatibility_previous_pointer_rolls_back_with_links(self):
+        layout = activation.Layout(self.home, self.prefix, self.bin, self.unit, self.home / "man")
+        activation.activate(layout, self.older, no_restart=True)
+        activation.activate(layout, self.old, no_restart=True)
+        self.assertEqual(layout.previous.resolve(), self.older)
+        before = self.states(layout)
+        with patch.object(activation, "verify_active", side_effect=ValueError("failed verify")):
+            with self.assertRaisesRegex(ValueError, "failed verify"):
+                activation.activate(layout, self.new, no_restart=True)
+        self.assertEqual(self.states(layout), before)
+        self.assertEqual(layout.previous.resolve(), self.older)
+        activation.activate(layout, self.new, no_restart=True)
+        self.assertEqual(layout.previous.resolve(), self.old)
+        self.assertTrue((layout.man / Path(pre.MANPAGE).name).is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -139,105 +139,38 @@ PY
   report_stale_legacy_helpers
   echo "LCD Sound installation verified: $(readlink -f "$current")"
 }
-activate() {
-  local target="$1" temp
-  [[ -d "$target/scripts/gway" ]] || { echo "Invalid release: $target" >&2; return 1; }
-  mkdir -p "$prefix" "$bin_dir" "$man_dir"
-  temp="$prefix/.current.$$"
-  ln -s "$target" "$temp"
-  # Publish the release pointer last: a failed link update must not switch code.
-  for pair in "${commands[@]}"; do
-    local cmd="${pair%%:*}" file="${pair#*:}" link
-    link="$bin_dir/.$cmd.$$"
-    ln -s "$current/scripts/gway/$file" "$link"
-    mv -Tf "$link" "$bin_dir/$cmd" || { rm -f "$link" "$temp"; return 1; }
-  done
-  for pair in "${public_commands[@]}"; do
-    local cmd="${pair%%:*}" file="${pair#*:}" link
-    if [[ -f "$target/scripts/gway/$public_manifest" ]]; then
-      if [[ -e "$bin_dir/$cmd" || -L "$bin_dir/$cmd" ]] && ! managed_public "$cmd" "$file"; then
-        echo "Notice: preserving existing public command: $bin_dir/$cmd" >&2
-        continue
-      fi
-      link="$bin_dir/.$cmd.$"
-      ln -s "$current/scripts/gway/$file" "$link"
-      mv -Tf "$link" "$bin_dir/$cmd" || { rm -f "$link" "$temp"; return 1; }
-    elif managed_public "$cmd" "$file"; then
-      # Older releases did not own public aliases: restore the prior absence.
-      rm -- "$bin_dir/$cmd"
-    fi
-  done
-  for page in "${manpages[@]}"; do
-    if [[ -f "$target/docs/man/man1/$page" ]]; then
-      link="$man_dir/.$page.$$"
-      ln -s "$current/docs/man/man1/$page" "$link"
-      mv -Tf "$link" "$man_dir/$page" || { rm -f "$link" "$temp"; return 1; }
-    elif [[ -L "$man_dir/$page" && "$(readlink "$man_dir/$page")" == "$current/docs/man/man1/$page" ]]; then
-      rm "$man_dir/$page"
-    fi
-  done
-  # Install the definition only; never enable, start, or restart this service.
-  if [[ -f "$target/scripts/deploy/systemd/user/$observer_unit" ]]; then
-    mkdir -p "$unit_dir"
-    link="$unit_dir/.$observer_unit.$$"
-    ln -s "$current/scripts/deploy/systemd/user/$observer_unit" "$link"
-    mv -Tf "$link" "$unit_dir/$observer_unit" || { rm -f "$link" "$temp"; return 1; }
-    if command -v systemctl >/dev/null; then
-      systemctl --user daemon-reload || echo "Warning: user daemon-reload unavailable; run it after login" >&2
-    fi
-  elif [[ -L "$unit_dir/$observer_unit" && "$(readlink "$unit_dir/$observer_unit")" == "$current/scripts/deploy/systemd/user/$observer_unit" ]]; then
-    rm "$unit_dir/$observer_unit"
-    if command -v systemctl >/dev/null; then
-      systemctl --user daemon-reload || echo "Warning: user daemon-reload unavailable" >&2
-    fi
-  fi
-  mv -Tf "$temp" "$current"
-}
-maybe_restart() {
-  if [[ "$restart" == 1 ]] && command -v systemctl >/dev/null; then
-    # Services may not be installed. Their absence is not an installation failure.
-    systemctl --user try-restart lcd-lockfile.service 2>/dev/null || true
-  fi
-}
-
+activation="$source_dir/scripts/release_activation.py"
+activation_args=(--home "$HOME" --prefix "$prefix" --bin-dir "$bin_dir" --unit-dir "$unit_dir" --man-dir "$man_dir")
+if [[ "$restart" == 0 ]]; then activation_args+=(--no-restart); fi
 case "$action" in
   install)
+    python3 "$activation" recover "${activation_args[@]}"
     revision="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["revision"])' "$preflight_result")"
     version="${revision:0:12}"
     target="$releases/$version"
     python3 "$preflight" prepare --source "$source_dir" --revision "$revision" --releases "$releases"
-    old=""
-    if resolve_current; then old="$(readlink -f "$current")"; fi
-    if [[ -n "$old" && "$old" != "$target" ]]; then
-      ln -s "$old" "$prefix/.previous.$$"
-      mv -Tf "$prefix/.previous.$$" "$previous"
-    fi
-    if ! activate "$target" || ! verify; then
-      if [[ -n "$old" ]]; then activate "$old"; fi
-      echo "Verification failed; restored previous release where available" >&2
-      exit 1
-    fi
-    maybe_restart
+    python3 "$activation" activate "${activation_args[@]}" --target "$target"
+    report_stale_legacy_helpers
     ;;
   verify)
+    [[ ! -e "$prefix/activation.pending.json" && ! -L "$prefix/activation.pending.json" ]] || {
+      echo "Interrupted activation pending; rerun install or rollback to reconcile" >&2
+      exit 1
+    }
+    [[ ! -e "$prefix/renderer-restart.pending" && ! -L "$prefix/renderer-restart.pending" ]] || {
+      echo "Renderer restart obligation pending; rerun installation" >&2
+      exit 1
+    }
     resolve_current || { echo "No active LCD Sound release" >&2; exit 1; }
     python3 "$preflight" probe-existing --target "$(readlink -f "$current")"
     verify
     ;;
   rollback)
+    python3 "$activation" recover "${activation_args[@]}"
     [[ -L "$previous" ]] || { echo "No previous release available" >&2; exit 1; }
     prior="$(readlink -f "$previous")"
     python3 "$preflight" probe-existing --target "$prior"
-    old=""
-    if resolve_current; then old="$(readlink -f "$current")"; fi
-    if ! activate "$prior" || ! verify; then
-      [[ -z "$old" ]] || activate "$old"
-      exit 1
-    fi
-    if [[ -n "$old" ]]; then
-      ln -s "$old" "$prefix/.previous.$$"
-      mv -Tf "$prefix/.previous.$$" "$previous"
-    fi
-    maybe_restart
+    python3 "$activation" activate "${activation_args[@]}" --target "$prior"
+    report_stale_legacy_helpers
     ;;
 esac

@@ -46,12 +46,11 @@ def test_historical_sound_is_not_replaced():
     aliases = _mapping_block(defaults, "gway_lcd_sound_public_commands")
     assert "  sound: gway-sound-route\n" in aliases
     assert "  lcd: gway-lcd-route\n" in aliases
-    # Only absent user-bin paths can be published; external paths are validated.
-    task = source.split("- name: Expose absent public LCD and sound commands", 1)[1].split("\n- name:", 1)[0]
-    assert 'dest: "{{ gway_lcd_sound_bin_dir }}/{{ item.item.key }}"' in task
-    assert "force: false" in task
-    assert "when: not (item.stat.exists | default(false))" in task
-    assert "Preserve external executable commands or reject invalid conflicts before cutover" in source
+    # The single activation helper owns the behavioral alias contract.
+    activation = (ROOT / "scripts/release_activation.py").read_text()
+    assert "release_activation.py" in source
+    assert "pre.public_command(path, Path(expected))" in activation
+    assert 'key.startswith("public:") and before not in (expected, None)' in activation
     assert "/usr/local/bin/" not in source
     assert "migrate-sound-command.sh" not in source
 

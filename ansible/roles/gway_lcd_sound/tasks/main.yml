@@ -56,6 +56,24 @@
       - gway_lcd_sound_release == (gway_lcd_sound_prefix ~ '/releases/' ~ (gway_lcd_sound_preflight.stdout | from_json).short)
       - gway_lcd_sound_current == (gway_lcd_sound_prefix ~ '/current')
 
+- name: Reconcile previously interrupted link transaction before activation
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ role_path }}/../../../scripts/release_activation.py"
+      - recover
+      - --home
+      - "{{ ansible_env.HOME }}"
+      - --prefix
+      - "{{ gway_lcd_sound_prefix }}"
+      - --bin-dir
+      - "{{ gway_lcd_sound_bin_dir }}"
+      - --unit-dir
+      - "{{ gway_lcd_sound_unit_dir }}"
+      - --canonical
+  register: gway_lcd_sound_recovered
+  changed_when: gway_lcd_sound_recovered.rc == 0 and (gway_lcd_sound_recovered.stdout | from_json).changed | bool
+
 - name: Create installation directories
   ansible.builtin.file:
     path: "{{ item }}"
@@ -82,208 +100,22 @@
   register: gway_lcd_sound_prepared
   changed_when: gway_lcd_sound_prepared.stdout | trim == 'installed'
 
-- name: Inspect existing public command paths without following symlinks
-  ansible.builtin.stat:
-    path: "{{ gway_lcd_sound_bin_dir }}/{{ item.key }}"
-    follow: false
-    get_checksum: false
-  loop: "{{ gway_lcd_sound_public_commands | dict2items }}"
-  register: gway_lcd_sound_public_paths
-
-- name: Inspect external public commands without changing them
-  ansible.builtin.stat:
-    path: "{{ gway_lcd_sound_bin_dir }}/{{ item.item.key }}"
-    follow: true
-    get_checksum: false
-  loop: "{{ gway_lcd_sound_public_paths.results }}"
-  register: gway_lcd_sound_external_public
-  when:
-    - item.stat.exists | default(false)
-    - not ((item.stat.islnk | default(false)) and (item.stat.lnk_target | default('')) == (gway_lcd_sound_current ~ '/scripts/gway/' ~ item.item.value))
-
-- name: Preserve external executable commands or reject invalid conflicts before cutover
-  ansible.builtin.assert:
-    that:
-      - item.stat.isreg | default(false)
-      - item.stat.executable | default(false)
-    success_msg: "Preserving external public command: {{ item.item.item.key }}"
-    fail_msg: "External public command is not executable; resolve conflict without overwriting it: {{ item.item.item.key }}"
-  loop: "{{ gway_lcd_sound_external_public.results }}"
-  when: not (item.skipped | default(false))
-
-- name: Inspect current release link
-  ansible.builtin.stat:
-    path: "{{ gway_lcd_sound_current }}"
-    follow: false
-  register: gway_lcd_sound_current_state
-
-- name: Determine whether activation is required
-  ansible.builtin.set_fact:
-    gway_lcd_sound_activation_required: >-
-      {{
-        not (gway_lcd_sound_current_state.stat.islnk | default(false))
-        or (gway_lcd_sound_current_state.stat.lnk_source | default('')) != gway_lcd_sound_release
-      }}
-
-- name: Inspect candidate observer unit
-  ansible.builtin.stat:
-    path: "{{ gway_lcd_sound_release }}/scripts/deploy/systemd/user/gway-app-observer.service"
-  register: gway_lcd_sound_observer_unit
-
-- name: Ensure observer remains shadow-only before cutover
+- name: Activate verified release with durable compensation and renderer recovery
   ansible.builtin.command:
     argv:
-      - grep
-      - -q
-      - --
-      - "--notification-mode shadow"
-      - "{{ gway_lcd_sound_release }}/scripts/deploy/systemd/user/gway-app-observer.service"
-  changed_when: false
-  when: gway_lcd_sound_observer_unit.stat.exists
-
-- name: Inspect pending renderer restart
-  ansible.builtin.stat:
-    path: "{{ gway_lcd_sound_prefix }}/renderer-restart.pending"
-    follow: false
-  register: gway_lcd_sound_restart_pending
-
-- name: Inspect local LCD renderer unit
-  ansible.builtin.stat:
-    path: "{{ gway_lcd_sound_unit_dir }}/lcd-lockfile.service"
-    follow: false
-  register: gway_lcd_sound_renderer_unit
-
-- name: Inspect existing LCD renderer before release activation
-  ansible.builtin.command:
-    argv: [systemctl, --user, show, lcd-lockfile.service, --property=LoadState,ActiveState]
-  register: gway_lcd_sound_renderer
-  changed_when: false
-  when:
-    - gway_lcd_sound_activation_required | bool
-    - gway_lcd_sound_renderer_unit.stat.exists | default(false)
-
-- name: Require a recognized renderer state
-  ansible.builtin.assert:
-    that:
-      - "'LoadState=not-found' in gway_lcd_sound_renderer.stdout_lines or 'LoadState=loaded' in gway_lcd_sound_renderer.stdout_lines or 'LoadState=masked' in gway_lcd_sound_renderer.stdout_lines"
-      - "'ActiveState=active' in gway_lcd_sound_renderer.stdout_lines or 'ActiveState=inactive' in gway_lcd_sound_renderer.stdout_lines or 'ActiveState=failed' in gway_lcd_sound_renderer.stdout_lines"
-  when: not (gway_lcd_sound_renderer.skipped | default(false))
-
-- name: Determine whether renderer was active
-  ansible.builtin.set_fact:
-    gway_lcd_sound_renderer_was_active: "{{ 'ActiveState=active' in (gway_lcd_sound_renderer.stdout_lines | default([])) }}"
-
-- name: Persist renderer restart obligation before cutover
-  ansible.builtin.copy:
-    content: "restart required\n"
-    dest: "{{ gway_lcd_sound_prefix }}/renderer-restart.pending"
-    mode: "0600"
-  when:
-    - gway_lcd_sound_activation_required | bool
-    - gway_lcd_sound_renderer_was_active | bool
-
-- name: Activate SHA-selected release
-  ansible.builtin.file:
-    src: "{{ gway_lcd_sound_release }}"
-    dest: "{{ gway_lcd_sound_current }}"
-    state: link
-    force: true
-  when: gway_lcd_sound_activation_required | bool
-
-- name: Expose stable commands
-  ansible.builtin.file:
-    src: "{{ gway_lcd_sound_current }}/scripts/gway/{{ item.value }}"
-    dest: "{{ gway_lcd_sound_bin_dir }}/{{ item.key }}"
-    state: link
-    force: true
-  loop: "{{ gway_lcd_sound_commands | dict2items }}"
-
-- name: Expose absent public LCD and sound commands without replacing external commands
-  ansible.builtin.file:
-    src: "{{ gway_lcd_sound_current }}/scripts/gway/{{ item.item.value }}"
-    dest: "{{ gway_lcd_sound_bin_dir }}/{{ item.item.key }}"
-    state: link
-    force: false
-  loop: "{{ gway_lcd_sound_public_paths.results }}"
-  when: not (item.stat.exists | default(false))
-
-- name: Verify installed public commands are executable
-  ansible.builtin.stat:
-    path: "{{ gway_lcd_sound_bin_dir }}/{{ item.key }}"
-    follow: true
-    get_checksum: false
-  loop: "{{ gway_lcd_sound_public_commands | dict2items }}"
-  register: gway_lcd_sound_public_installed
-
-- name: Require usable public command paths
-  ansible.builtin.assert:
-    that:
-      - item.stat.isreg | default(false)
-      - item.stat.executable | default(false)
-    fail_msg: "Missing or non-executable public command: {{ item.item.key }}"
-  loop: "{{ gway_lcd_sound_public_installed.results }}"
-
-- name: Install observer user unit without starting it
-  ansible.builtin.file:
-    src: "{{ gway_lcd_sound_current }}/scripts/deploy/systemd/user/gway-app-observer.service"
-    dest: "{{ gway_lcd_sound_unit_dir }}/gway-app-observer.service"
-    state: link
-    force: true
-  when: gway_lcd_sound_observer_unit.stat.exists
-
-- name: Verify installed command interfaces
-  ansible.builtin.command:
-    argv: ["{{ gway_lcd_sound_bin_dir }}/{{ item }}", --help]
-  loop:
-    - lcd-lockfile-runner
-    - lcd-system-info-publisher
-    - gway-event-sound-monitor
-    - gway-app-observer
-    - gway-lcd-sound
-    - gway-lcd-route
-    - gway-sound-route
-  environment:
-    GWAY_LCD_SOUND_FORCE_LOCAL: "1"
-    PYTHONDONTWRITEBYTECODE: "1"
-  changed_when: false
-
-- name: Verify active release target
-  ansible.builtin.stat:
-    path: "{{ gway_lcd_sound_current }}"
-    follow: false
-  register: gway_lcd_sound_active_state
-
-- name: Require SHA-selected active release
-  ansible.builtin.assert:
-    that:
-      - gway_lcd_sound_active_state.stat.islnk | default(false)
-      - gway_lcd_sound_active_state.stat.lnk_source | default('') == gway_lcd_sound_release
-    fail_msg: Active LCD Sound release does not match the selected checkout SHA.
-
-- name: Restart previously active LCD renderer after verified release activation
-  ansible.builtin.command:
-    argv: [systemctl, --user, restart, lcd-lockfile.service]
-  when:
-    - >-
-      (gway_lcd_sound_restart_pending.stat.exists | default(false))
-      or ((gway_lcd_sound_activation_required | bool)
-      and (gway_lcd_sound_renderer_was_active | bool))
-
-- name: Verify restarted LCD renderer is active
-  ansible.builtin.command:
-    argv: [systemctl, --user, is-active, lcd-lockfile.service]
-  changed_when: false
-  when:
-    - >-
-      (gway_lcd_sound_restart_pending.stat.exists | default(false))
-      or ((gway_lcd_sound_activation_required | bool)
-      and (gway_lcd_sound_renderer_was_active | bool))
-
-- name: Clear renderer restart obligation after successful health verification
-  ansible.builtin.file:
-    path: "{{ gway_lcd_sound_prefix }}/renderer-restart.pending"
-    state: absent
-  when: >-
-    (gway_lcd_sound_restart_pending.stat.exists | default(false))
-    or ((gway_lcd_sound_activation_required | bool)
-    and (gway_lcd_sound_renderer_was_active | bool))
+      - python3
+      - "{{ role_path }}/../../../scripts/release_activation.py"
+      - activate
+      - --home
+      - "{{ ansible_env.HOME }}"
+      - --prefix
+      - "{{ gway_lcd_sound_prefix }}"
+      - --bin-dir
+      - "{{ gway_lcd_sound_bin_dir }}"
+      - --unit-dir
+      - "{{ gway_lcd_sound_unit_dir }}"
+      - --canonical
+      - --target
+      - "{{ gway_lcd_sound_release }}"
+  register: gway_lcd_sound_activated
+  changed_when: gway_lcd_sound_activated.rc == 0 and (gway_lcd_sound_activated.stdout | from_json).changed | bool

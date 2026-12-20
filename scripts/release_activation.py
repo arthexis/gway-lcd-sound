@@ -1,0 +1,469 @@
+#!/usr/bin/env python3
+"""Durable owner-local LCD/Sound link cutover, compensation and restart recovery."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import uuid
+
+import release_preflight as pre
+from deployment_lock import verify as verify_lock
+
+JOURNAL = "activation.pending.json"
+MARKER = "renderer-restart.pending"
+MARKER_BYTES = b"restart required\n"
+RENDERER = "lcd-lockfile.service"
+
+
+class Layout:
+    def __init__(self, home, prefix, bin_dir, unit_dir, man_dir=None, *, canonical=False):
+        self.home, self.prefix, self.bin, self.unit = map(pre.absolute, (home, prefix, bin_dir, unit_dir))
+        self.man = pre.absolute(man_dir) if man_dir else None
+        self.canonical = canonical
+        self.releases = self.prefix / "releases"
+        self.current = self.prefix / "current"
+        self.previous = self.prefix / "previous"
+        self.journal = self.prefix / JOURNAL
+        self.marker = self.prefix / MARKER
+
+    def validate(self):
+        pre.paths(self.home, self.prefix, self.bin, self.unit, self.man, canonical=self.canonical)
+
+    def identity(self):
+        return {"prefix": str(self.prefix), "bin": str(self.bin), "unit": str(self.unit),
+                "man": str(self.man) if self.man else None, "canonical": self.canonical}
+
+    def link_paths(self):
+        result = {f"command:{name}": self.bin / name for name in pre.COMMANDS}
+        result.update({f"public:{name}": self.bin / name for name in pre.PUBLIC})
+        result["observer"] = self.unit / Path(pre.OBSERVER).name
+        if self.man:
+            result["man"] = self.man / Path(pre.MANPAGE).name
+            result["previous"] = self.previous
+        result["current"] = self.current
+        return result
+
+    def stable_target(self, key):
+        kind, _, name = key.partition(":")
+        if kind == "command":
+            return str(self.current / pre.GWAY / pre.COMMANDS[name])
+        if kind == "public":
+            return str(self.current / pre.GWAY / pre.PUBLIC[name])
+        if key == "observer":
+            return str(self.current / pre.OBSERVER)
+        if key == "man":
+            return str(self.current / pre.MANPAGE)
+        raise ValueError(f"not a stable link: {key}")
+
+
+def sync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def private_bytes(path, data):
+    """Create an fsync'd 0600 state record, not in-place or through a symlink."""
+    if pre.info(path) is not None:
+        raise ValueError(f"state record already exists: {path}")
+    fd, name = tempfile.mkstemp(prefix=".lcd-sound-state-", dir=path.parent)
+    temp = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if pre.info(path) is not None:
+            raise ValueError(f"state record appeared: {path}")
+        os.replace(temp, path)
+        sync_dir(path.parent)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def state_bytes(path):
+    entry = pre.info(path)
+    if entry is None:
+        return None
+    if (not stat.S_ISREG(entry.st_mode) or entry.st_uid != os.geteuid()
+            or entry.st_nlink != 1 or stat.S_IMODE(entry.st_mode) != 0o600
+            or entry.st_size > 256 * 1024):
+        raise ValueError(f"unsafe activation state record: {path}")
+    return path.read_bytes()
+
+
+def remove_record(path):
+    # Revalidate owner/type before deleting the known private record.
+    if state_bytes(path) is not None:
+        path.unlink()
+        sync_dir(path.parent)
+
+
+def link_value(path):
+    entry = pre.info(path)
+    if entry is None:
+        return None
+    if not stat.S_ISLNK(entry.st_mode) or entry.st_uid != os.geteuid():
+        raise ValueError(f"unmanaged file at transaction link: {path}")
+    return os.readlink(path)
+
+
+def release_target(layout, value):
+    raw = Path(value)
+    target = Path(os.path.normpath(raw if raw.is_absolute() else layout.prefix / raw))
+    if target.parent != layout.releases or not pre.LEGACY_NAME.fullmatch(target.name):
+        raise ValueError(f"transaction pointer outside owned releases: {value}")
+    if pre.info(target) is None:
+        raise ValueError(f"release missing: {target}")
+    pre.owner_path(layout.home, target)
+    return target
+
+
+def target_present(target, relative):
+    path = target / relative
+    entry = pre.info(path)
+    if entry is None:
+        return False
+    if not stat.S_ISREG(entry.st_mode) or entry.st_uid != os.geteuid() or entry.st_mode & 0o022:
+        raise ValueError(f"unsafe release entry: {path}")
+    return True
+
+
+def validate_target(layout, target):
+    target = release_target(layout, str(target))
+    for directory, subdirs, filenames in os.walk(target, followlinks=False):
+        directory = Path(directory)
+        for name in subdirs:
+            pre.owner_dir(directory / name, os.geteuid())
+        for name in filenames:
+            path = directory / name
+            entry = path.lstat()
+            if (not stat.S_ISREG(entry.st_mode) or entry.st_uid != os.geteuid()
+                    or entry.st_nlink != 1 or entry.st_mode & 0o022):
+                raise ValueError(f"unsafe candidate release file: {path}")
+    for file in pre.EXECUTABLES:
+        if not target_present(target, file) or not os.access(target / file, os.X_OK):
+            raise ValueError(f"missing candidate command: {file}")
+    if layout.canonical and not target_present(target, pre.MARKER):
+        raise ValueError("canonical candidate is missing public CLI contract")
+    if target_present(target, pre.OBSERVER):
+        if b"--notification-mode shadow" not in (target / pre.OBSERVER).read_bytes():
+            raise ValueError("observer unit must remain shadow-only")
+    return target
+
+
+def plan(layout, target):
+    """Only known owner links are changed; external public commands are untouched."""
+    desired = []
+    paths = layout.link_paths()
+
+    def add(key, after):
+        before = link_value(paths[key])
+        if before != after:
+            desired.append({"key": key, "before": before, "after": after})
+
+    # Stable links first; the single current pointer is always switched last.
+    for name in pre.COMMANDS:
+        key = f"command:{name}"
+        add(key, layout.stable_target(key))
+    public_owned = target_present(target, pre.MARKER)
+    for name in pre.PUBLIC:
+        key = f"public:{name}"
+        path, expected = paths[key], layout.stable_target(key)
+        entry = pre.info(path)
+        if entry is not None and (not stat.S_ISLNK(entry.st_mode) or os.readlink(path) != expected):
+            pre.public_command(path, Path(expected))
+            continue
+        add(key, expected if public_owned else None)
+    for key, relative in (("observer", pre.OBSERVER), ("man", pre.MANPAGE)):
+        if key not in paths:
+            continue
+        expected = layout.stable_target(key)
+        if target_present(target, relative):
+            add(key, expected)
+        elif link_value(paths[key]) == expected:
+            add(key, None)
+    old = link_value(layout.current)
+    old_target = release_target(layout, old) if old is not None else None
+    if old_target != target:
+        if layout.man and old_target is not None:
+            # Compatibility install/rollback preserves the previous pointer contract.
+            add("previous", str(old_target))
+        add("current", str(target))
+    return desired
+
+
+def validate_journal(layout, journal):
+    if (not isinstance(journal, dict) or set(journal) != {"schema", "id", "layout", "links"}
+            or journal["schema"] != 1 or journal["layout"] != layout.identity()
+            or not isinstance(journal["id"], str) or not re.fullmatch("[0-9a-f]{32}", journal["id"])
+            or not isinstance(journal["links"], list) or not journal["links"]):
+        raise ValueError("unknown activation journal or different deployment layout")
+    paths = layout.link_paths()
+    seen = set()
+    for entry in journal["links"]:
+        if not isinstance(entry, dict) or set(entry) != {"key", "before", "after"}:
+            raise ValueError("invalid activation journal entry")
+        key, before, after = entry["key"], entry["before"], entry["after"]
+        if not isinstance(key, str) or key not in paths or key in seen or before == after:
+            raise ValueError("invalid or duplicate activation link")
+        seen.add(key)
+        for value in (before, after):
+            if value is not None and (not isinstance(value, str) or not value or len(value) > 4096 or "\x00" in value):
+                raise ValueError("invalid activation symlink value")
+        if key in ("current", "previous"):
+            if after is None:
+                raise ValueError("activation cannot remove a release pointer")
+            for value in (before, after):
+                if value is not None:
+                    release_target(layout, value)
+        else:
+            expected = layout.stable_target(key)
+            if after not in (expected, None) or (key.startswith("command:") and after is None):
+                raise ValueError("invalid managed destination in activation journal")
+            if key.startswith("public:") and before not in (expected, None):
+                raise ValueError("journal must never capture external public commands")
+    if "current" in seen and journal["links"][-1]["key"] != "current":
+        raise ValueError("current must be switched last")
+    return journal
+
+
+def temp_link(path, txid):
+    return path.parent / f".lcd-sound-activation-{txid}-{path.name}"
+
+
+def verify_recoverable(layout, journal):
+    """Check every entry before restoring any; unexpected outside edits block recovery."""
+    paths = layout.link_paths()
+    for entry in journal["links"]:
+        path = paths[entry["key"]]
+        pre.owner_path(layout.home, path.parent)
+        values = (entry["before"], entry["after"])
+        if link_value(path) not in values:
+            raise ValueError(f"activation link changed outside journal: {path}")
+        temp = temp_link(path, journal["id"])
+        if link_value(temp) not in (None, *values):
+            raise ValueError(f"unexpected activation temporary link: {temp}")
+
+
+def change_link(layout, journal, entry, *, reverse=False):
+    path = layout.link_paths()[entry["key"]]
+    pre.owner_path(layout.home, path.parent)
+    new = entry["before" if reverse else "after"]
+    old = entry["after" if reverse else "before"]
+    current = link_value(path)
+    if current not in (old, new):
+        raise ValueError(f"activation link changed outside journal: {path}")
+    temp = temp_link(path, journal["id"])
+    previous_temp = link_value(temp)
+    if previous_temp is not None:
+        if previous_temp not in (old, new):
+            raise ValueError(f"unexpected activation temporary link: {temp}")
+        temp.unlink()
+        sync_dir(path.parent)
+    if current != new:
+        if new is None:
+            path.unlink()
+        else:
+            os.symlink(new, temp)
+            # The journal records this exact temporary link if interrupted here.
+            if link_value(path) != current:
+                raise ValueError(f"activation link changed before replacement: {path}")
+            os.replace(temp, path)
+        sync_dir(path.parent)
+    if link_value(path) != new:
+        raise ValueError(f"could not verify activation link: {path}")
+
+
+def recover(layout):
+    raw = state_bytes(layout.journal)
+    if raw is None:
+        return False
+    journal = validate_journal(layout, json.loads(raw))
+    verify_recoverable(layout, journal)
+    # Restore current first, then its stable links and prior previous pointer.
+    for entry in reversed(journal["links"]):
+        change_link(layout, journal, entry, reverse=True)
+    for entry in journal["links"]:
+        if link_value(layout.link_paths()[entry["key"]]) != entry["before"]:
+            raise ValueError("activation compensation did not restore the snapshot")
+    if state_bytes(layout.journal) != raw:
+        raise ValueError("activation journal changed during recovery")
+    remove_record(layout.journal)
+    return True
+
+
+def verify_active(layout, target):
+    if release_target(layout, link_value(layout.current) or "") != target:
+        raise ValueError("active release differs from verified candidate")
+    for name in pre.COMMANDS:
+        key = f"command:{name}"
+        path = layout.bin / name
+        if link_value(path) != layout.stable_target(key) or not path.is_file() or not os.access(path, os.X_OK):
+            raise ValueError(f"Missing installed command: {name}")
+    public_owned = target_present(target, pre.MARKER)
+    for name in pre.PUBLIC:
+        key = f"public:{name}"
+        path, expected = layout.bin / name, layout.stable_target(key)
+        if public_owned:
+            pre.public_command(path, Path(expected))
+            if not path.is_file() or not os.access(path, os.X_OK):
+                raise ValueError(f"missing public command: {name}")
+        elif path.is_symlink() and os.readlink(path) == expected:
+            raise ValueError(f"legacy release unexpectedly owns public command: {name}")
+    for key, relative in (("observer", pre.OBSERVER), ("man", pre.MANPAGE)):
+        if key not in layout.link_paths():
+            continue
+        path, expected = layout.link_paths()[key], layout.stable_target(key)
+        if target_present(target, relative):
+            if link_value(path) != expected or not path.is_file():
+                raise ValueError(f"missing managed {key} link")
+        elif path.is_symlink() and os.readlink(path) == expected:
+            raise ValueError(f"stale managed {key} link")
+    # Help-only probes exercise the installed stable links, not just staging.
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "GWAY_LCD_SOUND_FORCE_LOCAL": "1"}
+    env.pop("PYTHONPATH", None)
+    with tempfile.TemporaryDirectory(prefix="lcd-sound-active-probe-") as cache:
+        env["PYTHONPYCACHEPREFIX"] = cache
+        for name in pre.PROBES:
+            subprocess.run([str(layout.bin / name), "--help"], env=env, check=True,
+                           capture_output=True, timeout=15)
+
+
+def renderer_active(layout):
+    if pre.info(layout.unit / RENDERER) is None:
+        return False
+    result = subprocess.run(["systemctl", "--user", "show", RENDERER, "--property=LoadState,ActiveState"],
+                            text=True, capture_output=True, check=True, timeout=15)
+    values = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+    if (values.get("LoadState") not in ("loaded", "not-found", "masked")
+            or values.get("ActiveState") not in ("active", "inactive", "failed")
+            or (values["ActiveState"] == "active" and values["LoadState"] != "loaded")):
+        raise ValueError("unrecognized local renderer state")
+    return values["ActiveState"] == "active"
+
+
+def restart_renderer(layout):
+    if state_bytes(layout.marker) != MARKER_BYTES:
+        raise ValueError("invalid renderer restart obligation")
+    if pre.info(layout.unit / RENDERER) is None:
+        raise ValueError("pending renderer restart but local renderer unit is absent")
+    # The marker remains until both the restart and its health confirmation succeed.
+    subprocess.run(["systemctl", "--user", "restart", RENDERER], check=True, capture_output=True, timeout=30)
+    subprocess.run(["systemctl", "--user", "is-active", RENDERER], check=True,
+                   capture_output=True, timeout=15)
+    if state_bytes(layout.marker) != MARKER_BYTES:
+        raise ValueError("renderer restart obligation changed during verification")
+    remove_record(layout.marker)
+
+
+def activate(layout, target, *, no_restart=False):
+    layout.validate()
+    recovered = recover(layout)
+    layout.validate()
+    target = validate_target(layout, target)
+    entries = plan(layout, target)
+    pointer_change = any(entry["key"] == "current" for entry in entries)
+    pending = state_bytes(layout.marker)
+    if pending is not None and pending != MARKER_BYTES:
+        raise ValueError("unknown renderer restart obligation")
+    if pending and no_restart:
+        raise ValueError("cannot suppress an existing renderer restart obligation")
+    if pending and pre.info(layout.unit / RENDERER) is None:
+        raise ValueError("pending renderer restart but local renderer unit is absent")
+    restart = bool(pending) or (pointer_change and not no_restart and renderer_active(layout))
+    # Parents are validated before creation; no unowned existing path is changed.
+    for directory in (layout.prefix, layout.bin, layout.unit, layout.man):
+        if directory is not None:
+            directory.mkdir(parents=True, exist_ok=True)
+            pre.owner_path(layout.home, directory)
+    if restart and pending is None:
+        private_bytes(layout.marker, MARKER_BYTES)
+    if entries:
+        journal = validate_journal(layout, {"schema": 1, "id": uuid.uuid4().hex,
+                                           "layout": layout.identity(), "links": entries})
+        journal_bytes = json.dumps(journal, sort_keys=True).encode() + b"\n"
+        private_bytes(layout.journal, journal_bytes)
+        try:
+            verify_recoverable(layout, journal)
+            for entry in entries:
+                change_link(layout, journal, entry)
+            verify_active(layout, target)
+            for entry in entries:
+                if link_value(layout.link_paths()[entry["key"]]) != entry["after"]:
+                    raise ValueError("activation did not converge to journal plan")
+        except (OSError, ValueError, subprocess.SubprocessError) as original:
+            # Do not report success on a partial cutover. If compensation itself
+            # fails, the durable journal remains for the next safe attempt.
+            try:
+                recover(layout)
+            except (OSError, ValueError) as compensation:
+                raise ValueError(f"activation failed ({original}); compensation blocked ({compensation}); journal retained") from compensation
+            raise
+        # Commit the verified link transaction before attempting any restart.
+        # A crash after this point leaves only the explicit renderer obligation.
+        if state_bytes(layout.journal) != journal_bytes:
+            raise ValueError("activation journal changed before commit")
+        remove_record(layout.journal)
+    else:
+        verify_active(layout, target)
+    if layout.man and not no_restart and pre.info(layout.unit / RENDERER) is not None:
+        # Retain the compatibility installer's best-effort reload, only when
+        # a definition may have changed. Never start/enable/restart observer.
+        if pointer_change or any(entry["key"] == "observer" for entry in entries):
+            try:
+                subprocess.run(["systemctl", "--user", "daemon-reload"], check=True,
+                               capture_output=True, timeout=15)
+            except (OSError, subprocess.SubprocessError):
+                print("Warning: user daemon-reload unavailable; run it after login", file=sys.stderr)
+    if restart:
+        restart_renderer(layout)
+    return {"changed": bool(entries or recovered or restart), "recovered": recovered,
+            "renderer_restarted": restart, "release": str(target)}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("activate", "recover"))
+    parser.add_argument("--home", type=Path, default=Path.home())
+    parser.add_argument("--prefix", type=Path, required=True)
+    parser.add_argument("--bin-dir", type=Path, required=True)
+    parser.add_argument("--unit-dir", type=Path, required=True)
+    parser.add_argument("--man-dir", type=Path)
+    parser.add_argument("--canonical", action="store_true")
+    parser.add_argument("--target", type=Path)
+    parser.add_argument("--no-restart", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        verify_lock(args.home)
+        layout = Layout(args.home, args.prefix, args.bin_dir, args.unit_dir, args.man_dir,
+                        canonical=args.canonical)
+        layout.validate()
+        if args.action == "recover":
+            changed = recover(layout)
+            print(json.dumps({"changed": changed, "recovered": changed}))
+        else:
+            if args.target is None:
+                parser.error("activation requires a target")
+            print(json.dumps(activate(layout, args.target, no_restart=args.no_restart)))
+        return 0
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"LCD/Sound activation: {exc}", file=sys.stderr)
+        if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
+            print(exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else exc.stderr,
+                  file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
