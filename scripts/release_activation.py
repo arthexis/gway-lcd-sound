@@ -197,7 +197,7 @@ def plan(layout, target):
     old_target = release_target(layout, old) if old is not None else None
     if old_target != target:
         if layout.man and old_target is not None:
-            # Compatibility install/rollback preserves the previous pointer contract.
+            # The canonical and compatibility layouts share rollback history.
             add("previous", str(old_target))
         add("current", str(target))
     return desired
@@ -285,11 +285,37 @@ def change_link(layout, journal, entry, *, reverse=False):
         raise ValueError(f"could not verify activation link: {path}")
 
 
+def journal_layout(layout, journal):
+    """Recognize only equivalent default profiles and the pre-P1.2 canonical layout.
+
+    Never infer a custom destination from an untrusted journal. The historical
+    canonical profile did not manage man/previous, so compensate its entries
+    with that exact original map before applying the new shared profile.
+    """
+    if not isinstance(journal, dict):
+        raise ValueError("unknown activation journal")
+    if journal.get("layout") == layout.identity():
+        return layout
+    home = layout.home
+    default = (home / ".local/share/gway-lcd-sound", home / ".local/bin",
+               home / ".config/systemd/user", home / ".local/share/man/man1")
+    if (layout.prefix, layout.bin, layout.unit, layout.man) == default:
+        for candidate in (Layout(home, *default, canonical=True),
+                          Layout(home, *default, canonical=False),
+                          Layout(home, *default[:3], canonical=True)):
+            if journal.get("layout") == candidate.identity():
+                candidate.validate()
+                return candidate
+    raise ValueError("unknown activation journal or different deployment layout")
+
+
 def recover(layout):
     raw = state_bytes(layout.journal)
     if raw is None:
         return False
-    journal = validate_journal(layout, json.loads(raw))
+    journal = json.loads(raw)
+    layout = journal_layout(layout, journal)
+    journal = validate_journal(layout, journal)
     verify_recoverable(layout, journal)
     # Restore current first, then its stable links and prior previous pointer.
     for entry in reversed(journal["links"]):
@@ -431,7 +457,7 @@ def activate(layout, target, *, no_restart=False):
         remove_record(layout.journal)
     else:
         verify_active(layout, target)
-    if layout.man and not no_restart and pre.info(layout.unit / RENDERER) is not None:
+    if layout.man and not layout.canonical and not no_restart and pre.info(layout.unit / RENDERER) is not None:
         # Retain the compatibility installer's best-effort reload, only when
         # a definition may have changed. Never start/enable/restart observer.
         if pointer_change or any(entry["key"] == "observer" for entry in entries):

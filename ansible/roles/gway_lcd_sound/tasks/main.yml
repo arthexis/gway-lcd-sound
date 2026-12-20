@@ -37,6 +37,8 @@
       - "{{ gway_lcd_sound_bin_dir }}"
       - --unit-dir
       - "{{ gway_lcd_sound_unit_dir }}"
+      - --man-dir
+      - "{{ gway_lcd_sound_man_dir }}"
       - --canonical
       - --commands
       - "{{ (gway_lcd_sound_commands | to_json) if gway_lcd_sound_commands is defined else '' }}"
@@ -70,6 +72,8 @@
       - "{{ gway_lcd_sound_bin_dir }}"
       - --unit-dir
       - "{{ gway_lcd_sound_unit_dir }}"
+      - --man-dir
+      - "{{ gway_lcd_sound_man_dir }}"
       - --canonical
   register: gway_lcd_sound_recovered
   changed_when: gway_lcd_sound_recovered.rc == 0 and (gway_lcd_sound_recovered.stdout | from_json).changed | bool
@@ -114,6 +118,8 @@
       - "{{ gway_lcd_sound_bin_dir }}"
       - --unit-dir
       - "{{ gway_lcd_sound_unit_dir }}"
+      - --man-dir
+      - "{{ gway_lcd_sound_man_dir }}"
       - --canonical
       - --target
       - "{{ gway_lcd_sound_release }}"

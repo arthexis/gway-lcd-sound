@@ -6,7 +6,7 @@
 - `gway-lcd-sound mute toggle [--status]` and `gway-toggle-gpio-sound-mute [--status]` remain supported and use the same runtime marker.
 - Sound is **enabled after reboot**, because the runtime marker is removed. The historical persistent Codex `silent` marker is reported for diagnostics but is no longer an effective mute source.
 - State-changing CLI calls preserve the legacy LCD notification and event audit log; status is read-only.
-- The installer **does not install or replace** `~/.local/bin/sound`. A separate, explicitly approved ownership migration is required before the new `sound` CLI can be activated on gway-001.
+- The current default installer creates the routed `~/.local/bin/sound` alias only when absent or already release-owned; it never replaces an existing external command. A separate explicitly approved ownership migration is required before adopting an existing user sound command on gway-001.
 - Tests must cover CLI entrypoints, LCD notification, concurrent toggles, legacy markers and reboot simulation. No deployment in PR #53.
 
 ## gway-001 ownership audit (read-only)
@@ -16,7 +16,7 @@ The release installer must not replace this externally owned symlink. Before dep
 
 ## Explicit fail-forward user-link adoption
 
-`scripts/deploy/migrate-sound-command.sh inspect|adopt|verify` supports an opt-in, idempotent replacement of the user-level `~/.local/bin/sound` link only. It refuses unexpected ownership and never writes `/usr/local/bin/sound` or its `gway-home-tools` target. No rollback manifest or automatic restoration is maintained. Failures are fixed forward and the corrected release is revalidated. Absolute callers of `/usr/local/bin/sound` continue using the old implementation until separately migrated. Normal installation does not run adoption; host activation requires explicit authorization.
+`scripts/deploy/migrate-sound-command.sh inspect|adopt|verify` supports an opt-in, idempotent replacement of the user-level `~/.local/bin/sound` link only. It refuses unexpected ownership and never writes `/usr/local/bin/sound` or its `gway-home-tools` target. Adoption retains its historical direct local `current/scripts/gway/sound.sh` target (not the routed shim), serializes with deployment/prune via the same owner lock, and refuses pending activation/restart state or unsafe owner paths. Before a new adoption, it saves a private `sound-adoption.original.json` receipt in the install prefix containing the exact original symlink target. It never overwrites an inconsistent existing receipt or invents history for an already-adopted legacy link. No automatic restoration is performed; failures are fixed forward and the corrected release is revalidated. Absolute callers of `/usr/local/bin/sound` continue using the old implementation until separately migrated. Normal installation does not run adoption; host activation requires explicit authorization.
 
 ## Field consumer audit (gway-001, read-only, 2026-11-08)
 

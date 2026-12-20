@@ -189,6 +189,8 @@ def paths(home, prefix, bin_dir, unit_dir, man_dir=None, *, canonical=False):
         home / ".local/share/gway-lcd-sound", home / ".local/bin", home / ".config/systemd/user"
     ):
         raise ValueError("canonical Ansible deployment paths cannot be overridden")
+    if canonical and man_dir is not None and absolute(man_dir) != home / ".local/share/man/man1":
+        raise ValueError("canonical Ansible manual directory cannot be overridden")
     destinations = [prefix, bin_dir, unit_dir]
     if man_dir:
         man_dir = absolute(man_dir)
@@ -219,7 +221,10 @@ def paths(home, prefix, bin_dir, unit_dir, man_dir=None, *, canonical=False):
         public_command(bin_dir / name, current / GWAY / file)
     reserved_link(unit_dir / Path(OBSERVER).name)
     if man_dir:
-        reserved_link(man_dir / Path(MANPAGE).name)
+        manual = man_dir / Path(MANPAGE).name
+        reserved_link(manual)
+        if info(manual) is not None and os.readlink(manual) != str(current / MANPAGE):
+            raise ValueError(f"unrecognized manual page link: {manual}")
     return releases
 
 

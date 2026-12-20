@@ -110,7 +110,10 @@ No token is passed to, or logged by, a consumer of the public commands.
 3. For the audited user, verify the existing private route and preflight
    with `gway-lcd-sound route test`; do not print credentials.
 4. Install the pinned exact clean commit with
-   `scripts/deploy/install.sh install --no-restart`. Verify before changing
+   `scripts/deploy/install.sh install --no-restart` (explicit compatibility
+   profile; `sh deploy.sh` may restart a previously active renderer). For a
+   canonical default-path release, use `sh deploy.sh --verify`; for custom or
+   historical pre-alias releases, retain the compatibility verifier. Verify before changing
    any PATH. For Ubuntu login shells, check `command -v sound` and
    `command -v lcd`. No service migration is included.
 5. Read-only public `sound status --json` and `lcd status` first; then

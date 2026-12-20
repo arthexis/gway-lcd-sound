@@ -253,6 +253,71 @@ esac
         self.assertEqual(self.layout.current.resolve(), self.old)
         self.assertTrue(self.layout.marker.exists())
 
+    def test_default_profiles_share_manual_previous_and_recovery(self):
+        man = self.home / ".local/share/man/man1"
+        canonical = activation.Layout(self.home, self.prefix, self.bin, self.unit, man, canonical=True)
+        compatibility = activation.Layout(self.home, self.prefix, self.bin, self.unit, man)
+        activation.activate(canonical, self.old)
+        self.assertTrue((man / Path(pre.MANPAGE).name).is_file())
+        self.assertFalse(canonical.previous.exists())
+        activation.activate(compatibility, self.new, no_restart=True)
+        self.assertEqual(canonical.previous.resolve(), self.old)
+        with patch.object(activation, "verify_active", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                activation.activate(canonical, self.older)
+        self.assertTrue(canonical.journal.exists())
+        self.assertEqual(canonical.current.resolve(), self.older)
+        self.assertTrue(activation.recover(compatibility))
+        self.assertEqual(canonical.current.resolve(), self.new)
+        self.assertEqual(canonical.previous.resolve(), self.old)
+        activation.activate(compatibility, self.old, no_restart=True)
+        self.assertEqual(canonical.current.resolve(), self.old)
+        self.assertEqual(canonical.previous.resolve(), self.new)
+        self.assertFalse(activation.activate(canonical, self.old)["changed"])
+        with patch.object(activation, "verify_active", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                activation.activate(compatibility, self.older, no_restart=True)
+        self.assertTrue(activation.recover(canonical))
+        self.assertEqual(canonical.current.resolve(), self.old)
+        self.assertEqual(canonical.previous.resolve(), self.new)
+
+    def test_upgrade_recovers_previous_canonical_no_manual_journal(self):
+        legacy = self.layout
+        activation.activate(legacy, self.old)
+        with patch.object(activation, "verify_active", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                activation.activate(legacy, self.new)
+        self.assertEqual(legacy.current.resolve(), self.new)
+        man = self.home / ".local/share/man/man1"
+        canonical = activation.Layout(self.home, self.prefix, self.bin, self.unit, man, canonical=True)
+        self.assertTrue(activation.recover(canonical))
+        self.assertEqual(canonical.current.resolve(), self.old)
+        self.assertFalse(canonical.journal.exists())
+        activation.activate(canonical, self.new)
+        self.assertEqual(canonical.previous.resolve(), self.old)
+        self.assertTrue((man / Path(pre.MANPAGE).name).is_file())
+
+    def test_unknown_manual_and_custom_layout_not_overwritten(self):
+        man = self.home / ".local/share/man/man1"
+        layout = activation.Layout(self.home, self.prefix, self.bin, self.unit, man, canonical=True)
+        activation.activate(layout, self.old)
+        page = man / Path(pre.MANPAGE).name
+        page.unlink()
+        page.symlink_to("/unknown-manual")
+        with self.assertRaisesRegex(ValueError, "unrecognized manual"):
+            activation.activate(layout, self.new)
+        self.assertEqual(page.readlink(), Path("/unknown-manual"))
+        self.assertEqual(layout.current.resolve(), self.old)
+        page.unlink()
+        with patch.object(activation, "verify_active", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                activation.activate(layout, self.new)
+        custom = activation.Layout(self.home, self.prefix, self.bin, self.unit, self.home / "custom-man")
+        with self.assertRaisesRegex(ValueError, "different deployment layout"):
+            activation.recover(custom)
+        self.assertTrue(layout.journal.exists())
+        self.assertTrue(activation.recover(layout))
+
     def test_compatibility_previous_pointer_rolls_back_with_links(self):
         layout = activation.Layout(self.home, self.prefix, self.bin, self.unit, self.home / "man")
         activation.activate(layout, self.older, no_restart=True)
