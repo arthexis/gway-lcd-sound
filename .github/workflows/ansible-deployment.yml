@@ -72,6 +72,16 @@ jobs:
           test -L "$HOME/.local/share/gway-lcd-sound/current"
           test -x "$HOME/.local/bin/lcd-lockfile-runner"
           test -x "$HOME/.local/bin/gway-event-sound-monitor"
+          prefix="$HOME/.local/share/gway-lcd-sound"
+          bin="$HOME/.local/bin"
+          for pair in lcd:gway-lcd-route sound:gway-sound-route gway-lcd-route:gway-lcd-route gway-sound-route:gway-sound-route gway-lcd-sound:gway-lcd-sound; do
+            test "$(readlink "$bin/${pair%%:*}")" = "$prefix/current/scripts/gway/${pair#*:}"
+            test -x "$bin/${pair%%:*}"
+          done
+          test -x "$prefix/current/scripts/gway/sound.sh"
+          test -x "$prefix/current/scripts/gway/lcd_control.py"
+          GWAY_LCD_SOUND_FORCE_LOCAL=1 "$bin/lcd" --help
+          GWAY_LCD_SOUND_FORCE_LOCAL=1 "$bin/sound" --help
       - name: Redeploy same SHA and verify idempotency
         env:
           HOME: ${{ runner.temp }}/lcd-sound-home
@@ -81,6 +91,64 @@ jobs:
           after=$(readlink "$HOME/.local/share/gway-lcd-sound/current")
           test "$before" = "$after"
           test -z "$(find "$HOME/.local/share/gway-lcd-sound/releases" -maxdepth 1 -name '.staging.*' -print -quit)"
+      - name: Repair missing public and private commands on same SHA
+        env:
+          HOME: ${{ runner.temp }}/lcd-sound-home
+        run: |
+          set -eu
+          bin="$HOME/.local/bin"
+          prefix="$HOME/.local/share/gway-lcd-sound"
+          before=$(readlink "$prefix/current")
+          rm "$bin/lcd" "$bin/sound" "$bin/gway-sound-route" "$bin/codex-sound-hook"
+          sh deploy.sh
+          test "$(readlink "$prefix/current")" = "$before"
+          test "$(readlink "$bin/lcd")" = "$prefix/current/scripts/gway/gway-lcd-route"
+          test "$(readlink "$bin/sound")" = "$prefix/current/scripts/gway/gway-sound-route"
+          test "$(readlink "$bin/gway-sound-route")" = "$prefix/current/scripts/gway/gway-sound-route"
+          test "$(readlink "$bin/codex-sound-hook")" = "$prefix/current/scripts/gway/codex-sound-hook"
+          test -x "$bin/lcd" && test -x "$bin/sound" && test -x "$bin/codex-sound-hook"
+      - name: Preserve external public commands and reject broken conflicts
+        env:
+          HOME: ${{ runner.temp }}/lcd-sound-conflict-home
+        run: |
+          set -eu
+          bin="$HOME/.local/bin"
+          prefix="$HOME/.local/share/gway-lcd-sound"
+          mkdir -p "$bin"
+          printf '#!/bin/sh\nexit 98\n' > "$bin/sound"
+          chmod 755 "$bin/sound"
+          cp "$bin/sound" "$HOME/external-sound"
+          ln -s "$HOME/missing" "$bin/lcd"
+          if sh deploy.sh; then
+            echo "Broken external public command unexpectedly accepted" >&2
+            exit 1
+          fi
+          test ! -e "$prefix/current"
+          test "$(readlink "$bin/lcd")" = "$HOME/missing"
+          cmp "$bin/sound" "$HOME/external-sound"
+          rm "$bin/lcd"
+          ln -s "$HOME/external-sound" "$bin/lcd"
+          sh deploy.sh
+          cmp "$bin/sound" "$HOME/external-sound"
+          test "$(readlink "$bin/lcd")" = "$HOME/external-sound"
+          test -x "$bin/gway-lcd-route" && test -x "$bin/gway-sound-route"
+          sh deploy.sh
+          cmp "$bin/sound" "$HOME/external-sound"
+          test "$(readlink "$bin/lcd")" = "$HOME/external-sound"
+      - name: Reject missing release-owned playback executable
+        env:
+          HOME: ${{ runner.temp }}/lcd-sound-home
+        run: |
+          set -eu
+          prefix="$HOME/.local/share/gway-lcd-sound"
+          target=$(readlink -f "$prefix/current")
+          chmod a-x "$target/scripts/gway/sound.sh"
+          if sh deploy.sh; then
+            echo "Non-executable immutable playback command unexpectedly accepted" >&2
+            exit 1
+          fi
+          test "$(readlink -f "$prefix/current")" = "$target"
+          chmod 755 "$target/scripts/gway/sound.sh"
       - name: Reject corrupted existing release
         env:
           HOME: ${{ runner.temp }}/lcd-sound-home

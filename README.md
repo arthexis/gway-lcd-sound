@@ -22,7 +22,22 @@ surface belongs to GWAY.
 
 ## Install and verify
 
-Run from the repository root as the GWAY service user:
+The canonical Ansible deployment (`sh deploy.sh`) installs and verifies the
+release-owned `gway-lcd-sound`, `gway-lcd-route` and `gway-sound-route`
+commands in the service user's `~/.local/bin`. It also exposes the public
+`lcd` and `sound` aliases when their paths are absent, and retains existing
+links owned by the active release. External public commands are preserved;
+a broken or non-executable external command is a deployment conflict, not
+permission to overwrite it. Redeploying the same SHA repairs missing managed
+links and rejects an incomplete immutable release. The verifier uses local
+help-only probes and does not display messages or play sound.
+
+This non-root role does not recreate or replace legacy `/usr/local/bin/lcd`
+or `/usr/local/bin/sound`. Host-level consumers should use the release-owned
+commands or be explicitly migrated by their owning administrative setup.
+
+For the standalone compatibility installer, run from the repository root as
+the GWAY service user:
 
 ```bash
 bash scripts/deploy/install.sh install
