@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import gway_eth0_node_lcd_monitor as monitor
 
 
-def setup(monkeypatch, gateway=(), neighbors=()):
+def configure_discovery_mocks(monkeypatch, gateway=(), neighbors=()):
     monkeypatch.setattr(monitor, "interface_network", lambda iface: ipaddress.ip_interface("192.168.1.10/24"))
     monkeypatch.setattr(monitor, "default_gateways", lambda iface: gateway)
     monkeypatch.setattr(monitor, "parse_neighbors", lambda iface: list(neighbors))
@@ -16,7 +16,7 @@ def setup(monkeypatch, gateway=(), neighbors=()):
 
 
 def test_routed_lan_never_sweeps(monkeypatch, tmp_path):
-    ping = setup(monkeypatch, ("192.168.1.1",))
+    ping = configure_discovery_mocks(monkeypatch, ("192.168.1.1",))
     state = monitor.DiscoveryState()
     for _ in range(20):
         assert monitor.choose_device("eth0", tmp_path / "state", discovery=state) is None
@@ -25,13 +25,13 @@ def test_routed_lan_never_sweeps(monkeypatch, tmp_path):
 
 
 def test_unknown_route_never_sweeps(monkeypatch, tmp_path):
-    ping = setup(monkeypatch, None)
+    ping = configure_discovery_mocks(monkeypatch, None)
     assert monitor.choose_device("eth0", tmp_path / "state") is None
     ping.assert_not_called()
 
 
 def test_isolated_scan_is_bounded_and_progresses(monkeypatch, tmp_path):
-    ping = setup(monkeypatch)
+    ping = configure_discovery_mocks(monkeypatch)
     state = monitor.DiscoveryState()
     for _ in range(2):
         assert monitor.choose_device("eth0", tmp_path / "state", discovery=state) is None
@@ -41,7 +41,7 @@ def test_isolated_scan_is_bounded_and_progresses(monkeypatch, tmp_path):
 
 
 def test_direct_peer_detected_even_without_arp(monkeypatch, tmp_path):
-    ping = setup(monkeypatch)
+    ping = configure_discovery_mocks(monkeypatch)
     ping.side_effect = lambda ip, *args, **kw: (ip == "192.168.1.2", 64, "")
     result = monitor.choose_device("eth0", tmp_path / "state")
     assert result["ip"] == "192.168.1.2"
@@ -50,13 +50,13 @@ def test_direct_peer_detected_even_without_arp(monkeypatch, tmp_path):
 
 def test_neighbor_budget_and_no_scan(monkeypatch, tmp_path):
     neighbors = [{"ip": f"192.168.1.{i}", "mac": "", "state": "STALE"} for i in range(20, 40)]
-    ping = setup(monkeypatch, (), neighbors)
+    ping = configure_discovery_mocks(monkeypatch, (), neighbors)
     assert monitor.choose_device("eth0", tmp_path / "state", allow_scan=False) is None
     assert ping.call_count == monitor.NEIGHBOR_BUDGET
 
 
 def test_cache_refreshes_lcd_and_invalidates_on_link_down(monkeypatch, tmp_path):
-    ping = setup(monkeypatch, (), [{"ip": "192.168.1.2", "mac": "B8:27:EB:00:00:01", "state": "REACHABLE"}])
+    ping = configure_discovery_mocks(monkeypatch, (), [{"ip": "192.168.1.2", "mac": "B8:27:EB:00:00:01", "state": "REACHABLE"}])
     ping.return_value = (True, 64, "")
     monkeypatch.setattr(monitor, "carrier_is_up", lambda iface: True)
     monkeypatch.setattr(monitor, "tcp_banner", lambda *args: "OpenSSH")
@@ -77,7 +77,7 @@ def test_cache_refreshes_lcd_and_invalidates_on_link_down(monkeypatch, tmp_path)
 
 
 def test_scan_backoff_and_context_reset(monkeypatch, tmp_path):
-    ping = setup(monkeypatch)
+    ping = configure_discovery_mocks(monkeypatch)
     state = monitor.DiscoveryState()
     for _ in range(32):
         monitor.choose_device("eth0", tmp_path / "state", discovery=state)
