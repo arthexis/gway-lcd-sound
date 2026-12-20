@@ -281,3 +281,18 @@ jobs:
           touch "$HOME/bus-failure"
           sh "$checkout/deploy.sh"
           test "$(wc -l < "$HOME/restarts")" -eq 5
+          # Simulate abrupt worker death after switching current, before verification.
+          old_target="$prefix/releases/$(git rev-parse --short=12 HEAD)"
+          retained=$(readlink "$prefix/current")
+          if PYTHONPATH="$GITHUB_WORKSPACE/scripts" python3 scripts/deployment_lock.py run -- python3 -c 'import os,sys; from pathlib import Path; import release_activation as a; home=Path(sys.argv[1]); layout=a.Layout(home,home/".local/share/gway-lcd-sound",home/".local/bin",home/".config/systemd/user",canonical=True); a.verify_active=lambda *_: os._exit(73); a.activate(layout,Path(sys.argv[2]))' "$HOME" "$old_target"; then
+            echo "Interrupted activation unexpectedly succeeded" >&2
+            exit 1
+          else
+            test "$?" -eq 73
+          fi
+          test -f "$prefix/activation.pending.json"
+          test "$(readlink "$prefix/current")" = "$old_target"
+          sh "$checkout/deploy.sh"
+          test ! -e "$prefix/activation.pending.json"
+          test "$(readlink "$prefix/current")" = "$retained"
+          test "$(wc -l < "$HOME/restarts")" -eq 5

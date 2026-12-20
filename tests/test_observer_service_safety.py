@@ -4,6 +4,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 UNIT = ROOT / "scripts/deploy/systemd/user/gway-app-observer.service"
 INSTALLER = ROOT / "scripts/deploy/install.sh"
+ACTIVATION = ROOT / "scripts/release_activation.py"
 
 
 def test_unit_is_unprivileged_shadow_only():
@@ -19,9 +20,10 @@ def test_unit_is_unprivileged_shadow_only():
 
 
 def test_installer_never_starts_observer():
-    text = INSTALLER.read_text()
+    text = INSTALLER.read_text() + ACTIVATION.read_text()
     assert "systemctl --user enable --now gway-app-observer" not in text
     assert "systemctl --user start gway-app-observer" not in text
-    assert 'link="$unit_dir/.$observer_unit.$$"' in text
-    assert 'ln -s "$current/scripts/deploy/systemd/user/$observer_unit" "$link"' in text
-    assert 'mv -Tf "$link" "$unit_dir/$observer_unit"' in text
+    assert 'result["observer"] = self.unit / Path(pre.OBSERVER).name' in text
+    assert 'return str(self.current / pre.OBSERVER)' in text
+    assert 'RENDERER = "lcd-lockfile.service"' in text
+    assert '["systemctl", "--user", "restart", RENDERER]' in text

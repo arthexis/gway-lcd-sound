@@ -15,7 +15,7 @@ def test_versioned_install_verify_and_rollback(tmp_path):
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     (checkout / "docs" / "man").mkdir(parents=True)
     shutil.copytree(ROOT / "docs" / "man" / "man1", checkout / "docs" / "man" / "man1")
-    for name in ("deployment_lock.py", "release_preflight.py"):
+    for name in ("deployment_lock.py", "release_preflight.py", "release_activation.py"):
         shutil.copy2(ROOT / "scripts" / name, checkout / "scripts" / name)
     shutil.copy2(ROOT / "scripts" / "deploy" / "install.sh",
                  checkout / "scripts" / "deploy" / "install.sh")

@@ -57,3 +57,20 @@ must supply checkout and revision together; the runner separately proves the
 clean full-SHA checkout under its non-root owner. The isolated CI registry is
 explicitly enabled by a test-only flag and must be `$OWNER_HOME/mcp-registry-test`;
 ordinary publication uses `/etc/gway-mcp-providers/lcd_sound.json`.
+
+## Interrupted activation
+
+The local phase uses a durable owner-only link transaction journal under
+`~/.local/share/gway-lcd-sound/activation.pending.json`. It records only
+managed link snapshots; external public commands are never enrolled. A failed
+link/verification phase restores the snapshot, and a later install reconciles
+an interrupted journal before preparing or activating another release. Pruning
+is blocked while the journal exists. If recovery encounters a changed link,
+unexpected file, or different destination layout, it fails closed and leaves
+the journal for operator review.
+
+A verified cutover is committed before renderer restart. If restart or
+health verification fails, keep the candidate active and retry the durable
+`renderer-restart.pending` obligation on the next approved deployment; the broker
+does not publish MCP when local activation fails. No automatic boot supervisor
+or new service is introduced. Do not manually delete either marker.

@@ -57,6 +57,21 @@ command/unit links, the pending restart marker, and the candidate imports/interf
 An unmanaged file occupying a reserved path, invalid symlink or corrupted release
 blocks deployment; resolve the conflict deliberately rather than overwrite it.
 
+Activation writes a private, durable `activation.pending.json` before changing
+managed links; `current` is switched last. Verification failure compensates
+all recorded changes, including a compatibility `previous` pointer. A surviving
+journal blocks pruning and is reconciled on the next install/rollback with the
+same destination layout. Unexpected outside edits block recovery rather than
+being overwritten. Do not remove a pending journal to force a deployment.
+
+For an active local renderer, the separate `renderer-restart.pending` obligation
+is persisted before cutover and cleared only after restart and health confirmation.
+A failed or interrupted restart retains the verified new release and the obligation;
+rerun deployment to retry. An absent or inactive renderer is not started, and
+unchanged deployments without an outstanding obligation do not restart it.
+Compatibility `--no-restart` cannot suppress a preexisting obligation. The observer
+unit definition is only linked; this flow never enables or starts the observer.
+
 This non-root role does not recreate or replace legacy `/usr/local/bin/lcd`
 or `/usr/local/bin/sound`. Host-level consumers should use the release-owned
 commands or be explicitly migrated by their owning administrative setup.

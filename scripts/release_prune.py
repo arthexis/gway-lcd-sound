@@ -41,6 +41,9 @@ def inventory(root: Path) -> dict:
               "protected": [], "candidates": [], "legacy": [], "errors": []}
     try:
         directory(root)
+        journal = root / "activation.pending.json"
+        if journal.exists() or journal.is_symlink():
+            raise ValueError("interrupted activation journal; reconcile before pruning")
         releases = root / "releases"
         directory(releases)
         current = pointer(root, "current")
