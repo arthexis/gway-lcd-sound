@@ -29,7 +29,10 @@ commands in the service user's `~/.local/bin`. It also exposes the public
 links owned by the active release. External public commands are preserved;
 a broken or non-executable external command is a deployment conflict, not
 permission to overwrite it. Redeploying the same SHA repairs missing managed
-links and rejects an incomplete immutable release. The verifier uses local
+links and rejects an incomplete immutable release. Every deployment, including
+an unchanged SHA, runs the same Ansible convergence and verification tasks;
+there is no shell shortcut that can overlook managed unit drift. An unchanged
+healthy installation requires no renderer restart. The verifier uses local
 help-only probes and does not display messages or play sound.
 
 This non-root role does not recreate or replace legacy `/usr/local/bin/lcd`
