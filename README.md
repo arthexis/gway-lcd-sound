@@ -130,8 +130,8 @@ The shared local preflight plan derives the owner layout, full checkout revision
 entrypoints. The compatibility shell only validates its historical arguments and
 enters the same owner lock; the Python activation helper handles install,
 read-only verify and rollback using that plan. Prune uses the shared canonical
-root and local release-name rule, but remains a separate explicit retention
-operation: no new release format, candidate policy, or deletion on install.
+root and historical pointer reader, but remains a separate explicit retention
+operation: no new release format or deletion on install.
 Invalid deploy options are rejected with exit 2 even without Ansible; ordinary
 install still requires Ansible. Lock contention retains exit 3.
 
@@ -375,8 +375,13 @@ The release owner can inspect prior releases without changing services or persis
 
 Dry-run is the default; `--apply` is an explicit destructive operation. Only owner-managed
 immutable release directories are candidates; `current`, the available `previous` rollback
-pointer, and installed CLI references are preserved. Unknown names, unsafe symlinks,
-lock contention and excessive candidate counts block cleanup. Apply uses the same
+pointer, installed CLI references, historical naming aliases and the independently
+pinned public sound release are preserved. Missing rollback history with other
+candidates, unknown/staging entries, pending activation or renderer restart, unsafe
+links, unverified public promotion coordination, lock contention and excessive
+candidate counts block cleanup. Where GWay Remote's privileged promoter is installed,
+see the [coordination prerequisite](docs/deployment-ownership.md#retention-and-public-sound-promotion-p23)
+before applying retention. Apply uses the same
 deployment lock and rechecks each candidate before removal. No database, credentials,
 shared dependencies or system services are removed, and deployment never prunes automatically.
 

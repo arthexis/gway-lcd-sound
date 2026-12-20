@@ -216,6 +216,26 @@ esac
         self.assertEqual(self.layout.current.resolve(), self.new)
         self.assertFalse(self.layout.journal.exists())
 
+    def test_prune_reconciles_after_upgrade_failure_rollback_and_retry(self):
+        self.layout = activation.Layout(self.home, self.prefix, self.bin, self.unit,
+                                        pre.canonical_paths(self.home)[3], canonical=True)
+        activation.activate(self.layout, self.older)
+        activation.activate(self.layout, self.old)
+        with patch.object(activation, "verify_active", side_effect=ValueError("injected verify failure")):
+            with self.assertRaises(ValueError):
+                activation.activate(self.layout, self.new)
+        self.assertEqual(self.layout.current.resolve(), self.old)
+        self.assertEqual(self.layout.previous.resolve(), self.older)
+        self.assertTrue(self.new.exists())  # install failure never prunes
+        activation.activate(self.layout, self.new)
+        self.assertEqual(self.layout.previous.resolve(), self.old)
+        activation.activate(self.layout, self.old)  # rollback
+        self.assertEqual(self.layout.previous.resolve(), self.new)
+        result = prune.execute(self.prefix)
+        self.assertEqual(result["deleted"], [self.older.name], result)
+        self.assertFalse(activation.activate(self.layout, self.old)["changed"])
+        self.assertEqual(prune.execute(self.prefix)["deleted"], [])
+
     def test_unexpected_change_blocks_compensation_without_overwrite(self):
         activation.activate(self.layout, self.old)
         missing = self.bin / "gway-app-observer"
@@ -254,6 +274,9 @@ esac
         self.assertFalse(self.layout.journal.exists())
         self.assertEqual(self.layout.marker.read_bytes(), activation.MARKER_BYTES)
         self.assertEqual(self.restarts(), 1)
+        blocked = prune.execute(self.prefix)
+        self.assertEqual(blocked["deleted"], [])
+        self.assertTrue(any("pending renderer restart" in item for item in blocked["errors"]))
         (self.home / "restart-failure").unlink()
         (self.home / "health-failure").touch()
         with self.assertRaises(subprocess.CalledProcessError):
