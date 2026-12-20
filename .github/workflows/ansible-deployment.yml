@@ -79,6 +79,8 @@ jobs:
           HOME: ${{ runner.temp }}/lcd-sound-home
         run: |
           mkdir -p "$HOME"
+          python3 scripts/release_preflight.py ownership
+          python3 -m unittest discover -s tests -p test_release_preflight.py
           sh deploy.sh --syntax-check
           test ! -e "$HOME/.local/state/gway-lcd-sound/deploy.lock"
           if sh deploy.sh --check; then exit 1; fi
@@ -114,6 +116,8 @@ jobs:
           trap - EXIT
           sh deploy.sh
           test -L "$HOME/.local/share/gway-lcd-sound/current"
+          test "$(find "$HOME/.config/systemd/user" -mindepth 1 -printf '%P\n' | sort)" = "gway-app-observer.service"
+          test ! -e "$HOME/.local/share/gway-lcd-sound/current/config"
           test -x "$HOME/.local/bin/lcd-lockfile-runner"
           test -x "$HOME/.local/bin/gway-event-sound-monitor"
           prefix="$HOME/.local/share/gway-lcd-sound"

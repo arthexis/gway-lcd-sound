@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import runpy
 import sys
@@ -15,6 +16,34 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts/release_preflight.py"
 spec = importlib.util.spec_from_file_location("lcd_release_preflight", SCRIPT)
 pre = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pre)
+
+
+class OwnershipTests(unittest.TestCase):
+    def test_every_tracked_template_is_classified(self):
+        root = SCRIPT.parent.parent
+        tracked = set(subprocess.check_output(
+            ["git", "-C", str(root), "ls-files", "config/", "scripts/deploy/systemd/"],
+            text=True,
+        ).splitlines())
+        self.assertEqual(tracked, set(pre.REFERENCE_TEMPLATES) | {pre.OBSERVER})
+        self.assertEqual(set(pre.LOCAL_RELEASE_ASSETS), {pre.OBSERVER, pre.MANPAGE})
+        for name in pre.REFERENCE_TEMPLATES:
+            self.assertFalse(pre.local_release_member(name), name)
+        self.assertEqual(pre.RENDERER_UNIT, "lcd-lockfile.service")
+
+    def test_read_only_source_policy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {**os.environ, "HOME": tmp}
+            output = subprocess.check_output(
+                [sys.executable, str(SCRIPT), "ownership"], env=env, text=True,
+            )
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+        policy = json.loads(output)
+        self.assertEqual(policy, pre.ownership())
+        self.assertFalse(policy["mcp_release"]["unit_installation"])
+        self.assertEqual(policy["local_release"]["managed_unit"]["policy"], "link-shadow-only")
+        self.assertEqual(policy["external"]["system_sound_promotion"]["owner"], "arthexis/gway-remote")
+        self.assertEqual(policy["external"]["system_lcd"]["owner"], "external/unverified")
 
 
 @unittest.skipIf(os.geteuid() == 0, "requires non-root owner")
@@ -82,6 +111,29 @@ class PreflightTests(unittest.TestCase):
         (target / pre.GWAY / "lcd_engine/hardware/discovery.py").write_text("# tampered")
         with self.assertRaisesRegex(ValueError, "mismatch"):
             pre.prepare(self.source, self.revision, self.releases)
+
+    def test_optional_templates_never_enter_local_or_mcp_release(self):
+        for name in pre.REFERENCE_TEMPLATES:
+            self.write(name, "# explicitly operator-managed template")
+        # Even a newly added unclassified unit is not implicitly installed.
+        self.write("scripts/deploy/systemd/user/not-authorized.service", "[Service]\n")
+        revision = self.commit("optional host templates")
+        self.assertTrue(pre.prepare(self.source, revision, self.releases))
+        local = self.releases / revision[:12]
+        self.assertEqual(
+            sorted(p.relative_to(local).as_posix() for p in local.rglob("*")
+                   if p.is_file() and not p.relative_to(local).as_posix().startswith(pre.GWAY)),
+            sorted(pre.LOCAL_RELEASE_ASSETS),
+        )
+        mcp = runpy.run_path(str(SCRIPT.parent / "deploy/install-mcp-release.py"))
+        releases = self.prefix / "mcp-releases"
+        self.assertTrue(mcp["install"](self.source, releases, revision))
+        provider = releases / revision
+        self.assertEqual(
+            [p.relative_to(provider).as_posix() for p in provider.rglob("*")
+             if p.is_file() and not p.relative_to(provider).as_posix().startswith(pre.GWAY)],
+            [".mcp-release-digest"],
+        )
 
     def test_candidate_and_explicit_compatibility_import_contract(self):
         target = self.source

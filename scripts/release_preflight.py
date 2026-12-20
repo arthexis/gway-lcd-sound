@@ -36,6 +36,57 @@ EXECUTABLES = {GWAY + name for name in (*COMMANDS.values(), "sound.sh", "lcd_con
 MARKER = GWAY + ".transparent-public-cli-v1"
 OBSERVER = "scripts/deploy/systemd/user/gway-app-observer.service"
 MANPAGE = "docs/man/man1/gway-lcd-sound.1"
+# The release owns these two non-payload assets, not the optional host profiles.
+LOCAL_RELEASE_ASSETS = (OBSERVER, MANPAGE)
+RENDERER_UNIT = "lcd-lockfile.service"
+REFERENCE_TEMPLATES = {
+    "config/systemd/gway/actions-runner/20-gway-sound.conf": "system-runner-drop-in",
+    "config/systemd/gway/event-sound/gway-event-sound-hotplug@.service": "system-hotplug-unit",
+    "config/systemd/gway/event-sound/gway-event-sound.service": "system-monitor-unit",
+    "config/systemd/gway/lcd/gway-eth0-node-lcd.service": "system-monitor-unit",
+    "config/systemd/gway/lcd/user/lcd-lockfile.service": "user-renderer-unit",
+    "config/systemd/gway/lcd/user/lcd-system-info-publisher.service": "user-publisher-unit",
+    "config/systemd/gway/lcd/user/lcd-system-info-publisher.timer": "user-publisher-timer",
+    "config/systemd/gway/lcd/user/lcd-system-info-publisher.timer.d/98-boot-stagger-30s.conf": "user-timer-drop-in",
+    "config/templates/gway-event-sound.env.template": "system-event-sound-drop-in",
+    "config/templates/gway-lcd.env.template": "user-or-system-lcd-drop-in",
+    "config/udev/rules.d/94-gway-event-sound.rules.template": "system-udev-rule",
+}
+
+
+def ownership():
+    """Source policy only: no discovery, writes, service or hardware operations."""
+    return {
+        "schema": 1,
+        "local_release": {
+            "payload_prefix": GWAY,
+            "assets": list(LOCAL_RELEASE_ASSETS),
+            "managed_unit": {"source": OBSERVER, "policy": "link-shadow-only"},
+            "renderer": {"unit": RENDERER_UNIT, "policy": "existing-active-restart-or-pending-retry"},
+        },
+        "reference_templates": {
+            path: {"scope": scope, "policy": "explicit-operator-provisioning"}
+            for path, scope in REFERENCE_TEMPLATES.items()
+        },
+        "mcp_release": {"payload_prefix": GWAY, "unit_installation": False},
+        "external": {
+            "system_sound_promotion": {
+                "owner": "arthexis/gway-remote",
+                "helper": "/usr/local/sbin/gway-promote-sound",
+                "sudoers": "/etc/sudoers.d/gway-remote-public-sound",
+                "aliases": ["/usr/local/bin/sound", "/usr/local/bin/sound.sh"],
+                "pinned_target": "/usr/local/libexec/gway-home-tools/sound.sh",
+            },
+            "system_lcd": {"owner": "external/unverified", "policy": "preserve"},
+            "fleet_lcd": {"owner": "arthexis/gway-remote", "policy": "separate-lifecycle"},
+            "hook_registration": {"owner": "consumer/operator", "policy": "explicit"},
+        },
+    }
+
+
+def local_release_member(name):
+    return name.startswith(GWAY) or name in LOCAL_RELEASE_ASSETS
+
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 # Read historical rollback pointers, including the old timestamp fallback.
 LEGACY_NAME = re.compile(r"[0-9a-f]{12,40}\Z")
@@ -125,7 +176,7 @@ def archive(source, revision):
     with tarfile.open(fileobj=io.BytesIO(tar), mode="r:") as bundle:
         for member in bundle:
             name = member.name
-            if not (name.startswith(GWAY) or name in (OBSERVER, MANPAGE)):
+            if not local_release_member(name):
                 continue
             parts = Path(name).parts
             if name.startswith("/") or ".." in parts:
@@ -393,6 +444,7 @@ def manifest_destination(directory, path, releases, revision, *, test_registry=F
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
+    sub.add_parser("ownership", help="print the source ownership policy (no host inspection)")
     inspect = sub.add_parser("inspect")
     inspect.add_argument("--source", type=Path)
     inspect.add_argument("--expected-source", type=Path)
@@ -421,7 +473,9 @@ def main(argv=None):
     registry_mode.add_argument("--production-registry", action="store_true")
     args = parser.parse_args(argv)
     try:
-        if args.action == "inspect":
+        if args.action == "ownership":
+            print(json.dumps(ownership(), indent=2, sort_keys=True))
+        elif args.action == "inspect":
             releases = paths(args.home, args.prefix, args.bin_dir, args.unit_dir, args.man_dir,
                              canonical=args.canonical)
             if args.commands and json.loads(args.commands) != COMMANDS:
