@@ -131,6 +131,15 @@ esac
         for name in files:
             self.assertEqual((self.unit / name).read_text(), "operator configuration")
 
+    def test_shared_legacy_tree_guard_rejects_unsafe_rollback_payload(self):
+        suspect = self.old / "unmanaged-link"
+        suspect.symlink_to("/bin/true")
+        with self.assertRaisesRegex(ValueError, "unsafe legacy release file"):
+            pre.probe_existing(self.old)
+        with self.assertRaisesRegex(ValueError, "unsafe candidate release file"):
+            activation.validate_target(self.layout, self.old)
+        self.assertFalse(self.layout.current.exists())
+
     def test_verify_is_read_only_and_reports_external_command(self):
         external = self.bin / "sound"
         external.symlink_to("/bin/true")

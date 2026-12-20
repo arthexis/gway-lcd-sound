@@ -98,10 +98,11 @@ def main(argv=None):
     parser.add_argument("action", choices=("inspect", "adopt", "verify"))
     args = parser.parse_args(argv)
     home = Path.home()
-    prefix = Path(os.environ.get("GWAY_LCD_SOUND_PREFIX") or home / ".local/share/gway-lcd-sound")
-    bin_dir = Path(os.environ.get("GWAY_LCD_SOUND_BIN_DIR") or home / ".local/bin")
     original = Path(os.environ.get("GWAY_SOUND_ORIGINAL_COMMAND") or "/usr/local/bin/sound")
     try:
+        default_prefix, default_bin, _, _ = pre.canonical_paths(home)
+        prefix = Path(os.environ.get("GWAY_LCD_SOUND_PREFIX") or default_prefix)
+        bin_dir = Path(os.environ.get("GWAY_LCD_SOUND_BIN_DIR") or default_bin)
         with owner_lock(home):
             adopt(home, prefix, bin_dir, original, args.action)
         return 0

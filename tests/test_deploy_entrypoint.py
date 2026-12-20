@@ -57,14 +57,50 @@ class DeployEntrypointTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.log.read_text().splitlines(), [
             str(ROOT / "scripts/deployment_lock.py"), "run", "--", "python3",
-            str(ROOT / "scripts/release_activation.py"), "verify",
-            "--home", str(self.home), "--prefix", str(self.home / ".local/share/gway-lcd-sound"),
-            "--bin-dir", str(self.home / ".local/bin"), "--unit-dir", str(self.home / ".config/systemd/user"),
-            "--man-dir", str(self.home / ".local/share/man/man1"), "--canonical",
+            str(ROOT / "scripts/release_activation.py"), "verify", "--canonical",
         ])
         self.log.unlink()
         self.assertEqual(self.deploy("--verify", "--no-restart").returncode, 2)
         self.assertFalse(self.log.exists())
+
+    def test_invalid_options_without_ansible_are_usage_errors(self):
+        for args in (("--check",), ("--syntax-check", "-v"), ("--verify", "-v")):
+            with self.subTest(args=args):
+                self.assertEqual(self.deploy(*args).returncode, 2)
+                self.assertFalse(self.log.exists())
+                self.assertFalse((self.home / ".local/state").exists())
+
+    def test_real_verify_uses_canonical_paths_not_compatibility_environment(self):
+        if os.geteuid() == 0:
+            self.skipTest("requires non-root owner")
+        (self.fakebin / "python3").symlink_to(sys.executable)
+        self.env["GWAY_LCD_SOUND_PREFIX"] = str(self.home / "other")
+        self.env["GWAY_LCD_SOUND_BIN_DIR"] = str(self.home / "other-bin")
+        other = self.home / "other"
+        other.mkdir()
+        (other / "current").symlink_to("/not-an-owned-release")
+        result = self.deploy("--verify")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("No active LCD Sound release", result.stderr)
+        self.assertEqual((other / "current").readlink(), Path("/not-an-owned-release"))
+        self.assertFalse((self.home / "other-bin").exists())
+        self.assertFalse((self.home / ".local/share/gway-lcd-sound").exists())
+
+    def test_compatibility_internal_mode_requires_real_lock(self):
+        if os.geteuid() == 0:
+            self.skipTest("requires non-root owner")
+        (self.fakebin / "python3").symlink_to(sys.executable)
+        # Neither the historical --locked token nor the helper's subcommand
+        # can bypass kernel lock verification.
+        for command in (
+            ["/bin/bash", str(ROOT / "scripts/deploy/install.sh"), "--locked", "install"],
+            [sys.executable, str(ROOT / "scripts/release_activation.py"), "compatibility", "install"],
+        ):
+            with self.subTest(command=command):
+                result = subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertFalse((self.home / ".local/state").exists())
+                self.assertFalse((self.home / ".local/share/gway-lcd-sound").exists())
 
     def test_install_requires_ansible(self):
         result = self.deploy()

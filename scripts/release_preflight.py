@@ -88,6 +88,7 @@ def local_release_member(name):
     return name.startswith(GWAY) or name in LOCAL_RELEASE_ASSETS
 
 SHA = re.compile(r"[0-9a-f]{40}\Z")
+LOCAL_NAME = re.compile(r"[0-9a-f]{12}\Z")
 # Read historical rollback pointers, including the old timestamp fallback.
 LEGACY_NAME = re.compile(r"[0-9a-f]{12,40}\Z")
 PROBES = ("lcd-lockfile-runner", "lcd-system-info-publisher", "gway-event-sound-monitor",
@@ -142,6 +143,26 @@ def owner_path(home, path, owner=None):
         owner_dir(home, owner)
 
 
+def canonical_paths(home):
+    home = absolute(home)
+    return (home / ".local/share/gway-lcd-sound", home / ".local/bin",
+            home / ".config/systemd/user", home / ".local/share/man/man1")
+
+
+def local_name(revision):
+    """New local releases retain the existing 12-character identity."""
+    if not SHA.fullmatch(revision):
+        raise ValueError("expected a full Git commit")
+    return revision[:12]
+
+
+def local_target(releases, revision):
+    releases = absolute(releases)
+    if releases.name != "releases":
+        raise ValueError("expected local releases directory")
+    return releases / local_name(revision)
+
+
 def checkout(source, *, clean=True):
     source = absolute(source)
     if source.resolve(strict=True) != source or not source.is_dir():
@@ -157,9 +178,7 @@ def checkout(source, *, clean=True):
     if Path(top) != source:
         raise ValueError("source must be the checkout root")
     revision = subprocess.check_output(git + ["rev-parse", "--verify", "HEAD^{commit}"], text=True).strip()
-    if not SHA.fullmatch(revision):
-        raise ValueError("expected a full Git commit")
-    short = revision[:12]
+    short = local_name(revision)
     if subprocess.check_output(git + ["rev-parse", "--verify", short + "^{commit}"], text=True).strip() != revision:
         raise ValueError("ambiguous 12-character release identity")
     if clean and subprocess.check_output(git + ["status", "--porcelain", "--untracked-files=all"], text=True).strip():
@@ -236,11 +255,10 @@ def paths(home, prefix, bin_dir, unit_dir, man_dir=None, *, canonical=False):
     home, prefix, bin_dir, unit_dir = map(absolute, (home, prefix, bin_dir, unit_dir))
     if home != Path.home():
         raise ValueError("deployment HOME does not match the effective owner HOME")
-    if canonical and (prefix, bin_dir, unit_dir) != (
-        home / ".local/share/gway-lcd-sound", home / ".local/bin", home / ".config/systemd/user"
-    ):
+    defaults = canonical_paths(home)
+    if canonical and (prefix, bin_dir, unit_dir) != defaults[:3]:
         raise ValueError("canonical Ansible deployment paths cannot be overridden")
-    if canonical and man_dir is not None and absolute(man_dir) != home / ".local/share/man/man1":
+    if canonical and man_dir is not None and absolute(man_dir) != defaults[3]:
         raise ValueError("canonical Ansible manual directory cannot be overridden")
     destinations = [prefix, bin_dir, unit_dir]
     if man_dir:
@@ -277,6 +295,81 @@ def paths(home, prefix, bin_dir, unit_dir, man_dir=None, *, canonical=False):
         if info(manual) is not None and os.readlink(manual) != str(current / MANPAGE):
             raise ValueError(f"unrecognized manual page link: {manual}")
     return releases
+
+
+def inspect_local(home, prefix, bin_dir, unit_dir, man_dir=None, *, canonical=False,
+                  source=None, expected_source=None, commands=None, public=None):
+    """Read-only shared plan for the canonical and compatibility installers."""
+    releases = paths(home, prefix, bin_dir, unit_dir, man_dir, canonical=canonical)
+    if commands and json.loads(commands) != COMMANDS:
+        raise ValueError("managed command mapping cannot be overridden")
+    if public and json.loads(public) != PUBLIC:
+        raise ValueError("public command mapping cannot be overridden")
+    if source is None:
+        return {}
+    if expected_source and source.resolve() != expected_source.resolve():
+        raise ValueError("unexpected deployment checkout")
+    source = Path(os.path.abspath(source))
+    # Broker checkouts may live beside releases, never inside mutable destinations.
+    destinations = [releases, bin_dir, unit_dir]
+    if man_dir:
+        destinations.append(man_dir)
+    if (prefix.is_relative_to(source) or any(
+        source.is_relative_to(path) or path.is_relative_to(source) for path in destinations
+    )):
+        raise ValueError("deployment destination overlaps the source checkout")
+    revision = checkout(source)
+    files = archive(source, revision)
+    target = local_target(releases, revision)
+    if info(target) is not None:
+        verify_payload(target, files)
+    return {"revision": revision, "short": target.name, "release": str(target),
+            "releases": str(releases), "current": str(prefix / "current")}
+
+
+def validate_owned_tree(target, *, label):
+    """Common no-symlink, owner-only release tree check for legacy and activation."""
+    target = absolute(target)
+    owner = os.geteuid()
+    owner_path(Path.home(), target)
+    for directory, subdirs, names in os.walk(target, followlinks=False):
+        directory = Path(directory)
+        for name in subdirs:
+            owner_dir(directory / name, owner)
+        for name in names:
+            path = directory / name
+            entry = path.lstat()
+            if (not stat.S_ISREG(entry.st_mode) or entry.st_uid != owner
+                    or entry.st_nlink != 1 or entry.st_mode & 0o022):
+                raise ValueError(f"unsafe {label} release file: {path}")
+
+
+def probe_existing(target):
+    """Read-only probe for historic rollback payloads, without a source checkout."""
+    target = absolute(target)
+    validate_owned_tree(target, label="legacy")
+    for name in EXECUTABLES:
+        path = target / name
+        owner_path(Path.home(), path.parent)
+        entry = info(path)
+        if (entry is None or not stat.S_ISREG(entry.st_mode) or entry.st_uid != os.geteuid()
+                or not os.access(path, os.X_OK)):
+            raise ValueError(f"invalid rollback command: {name}")
+    observer = target / OBSERVER
+    if info(observer) is not None and (
+        not observer.is_file() or observer.is_symlink() or b"--notification-mode shadow" not in observer.read_bytes()
+    ):
+        raise ValueError("invalid rollback observer unit")
+    probe(target)
+
+
+def report_failure(context, exc):
+    """Common validation/operation-failure diagnostic and exit status."""
+    print(f"LCD/Sound {context}: {exc}", file=sys.stderr)
+    if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
+        print(exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else exc.stderr,
+              file=sys.stderr)
+    return 2
 
 
 def verify_payload(target, files, *, allow_caches=True):
@@ -348,11 +441,9 @@ def probe_installed(bin_dir):
 
 def prepare(source, revision, releases):
     files = archive(source, revision)
-    releases = absolute(releases)
-    if releases.name != "releases":
-        raise ValueError("expected local releases directory")
+    target = local_target(releases, revision)
+    releases = target.parent
     owner_path(Path.home(), releases)
-    target = releases / revision[:12]
     if info(target) is not None:
         verify_payload(target, files)
         probe(target)
@@ -476,34 +567,11 @@ def main(argv=None):
         if args.action == "ownership":
             print(json.dumps(ownership(), indent=2, sort_keys=True))
         elif args.action == "inspect":
-            releases = paths(args.home, args.prefix, args.bin_dir, args.unit_dir, args.man_dir,
-                             canonical=args.canonical)
-            if args.commands and json.loads(args.commands) != COMMANDS:
-                raise ValueError("managed command mapping cannot be overridden")
-            if args.public and json.loads(args.public) != PUBLIC:
-                raise ValueError("public command mapping cannot be overridden")
-            if args.source:
-                if args.expected_source and args.source.resolve() != args.expected_source.resolve():
-                    raise ValueError("unexpected deployment checkout")
-                source = Path(os.path.abspath(args.source))
-                # Broker checkouts may live beside releases, never inside the
-                # mutable installation destinations or vice versa.
-                destinations = [releases, args.bin_dir, args.unit_dir]
-                if args.man_dir:
-                    destinations.append(args.man_dir)
-                if (args.prefix.is_relative_to(source) or any(
-                    source.is_relative_to(path) or path.is_relative_to(source)
-                    for path in destinations
-                )):
-                    raise ValueError("deployment destination overlaps the source checkout")
-                revision = checkout(source)
-                files = archive(source, revision)
-                target = releases / revision[:12]
-                if info(target) is not None:
-                    verify_payload(target, files)
-                print(json.dumps({"revision": revision, "short": revision[:12]}))
-            else:
-                print("{}")
+            print(json.dumps(inspect_local(
+                args.home, args.prefix, args.bin_dir, args.unit_dir, args.man_dir,
+                canonical=args.canonical, source=args.source, expected_source=args.expected_source,
+                commands=args.commands, public=args.public,
+            )))
         elif args.action == "prepare":
             # The caller holds the owner transaction; direct unwrapped use fails.
             from deployment_lock import verify
@@ -512,39 +580,14 @@ def main(argv=None):
         elif args.action == "probe-existing":
             from deployment_lock import verify
             verify(Path.home())
-            target = absolute(args.target)
-            owner_path(Path.home(), target)
-            for directory, subdirs, names in os.walk(target, followlinks=False):
-                directory = Path(directory)
-                for name in subdirs:
-                    owner_dir(directory / name, os.geteuid())
-                for name in names:
-                    path = directory / name
-                    entry = path.lstat()
-                    if (not stat.S_ISREG(entry.st_mode) or entry.st_uid != os.geteuid()
-                            or entry.st_nlink != 1 or entry.st_mode & 0o022):
-                        raise ValueError(f"unsafe legacy release file: {path}")
-            for name in EXECUTABLES:
-                path = target / name
-                owner_path(Path.home(), path.parent)
-                entry = info(path)
-                if entry is None or not stat.S_ISREG(entry.st_mode) or entry.st_uid != os.geteuid() or not os.access(path, os.X_OK):
-                    raise ValueError(f"invalid rollback command: {name}")
-            observer = target / OBSERVER
-            if info(observer) is not None and (not observer.is_file() or observer.is_symlink() or b"--notification-mode shadow" not in observer.read_bytes()):
-                raise ValueError("invalid rollback observer unit")
-            probe(target)
+            probe_existing(args.target)
         else:
             manifest_destination(args.directory, args.path, args.releases, args.revision,
                                  test_registry=args.test_registry, broker_checkout=args.broker_checkout,
                                  broker_revision=args.broker_revision)
         return 0
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
-        print(f"LCD/Sound preflight: {exc}", file=sys.stderr)
-        if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
-            print(exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else exc.stderr,
-                  file=sys.stderr)
-        return 2
+        return report_failure("preflight", exc)
 
 
 if __name__ == "__main__":

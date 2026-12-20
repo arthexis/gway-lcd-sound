@@ -141,16 +141,7 @@ def target_present(target, relative):
 
 def validate_target(layout, target):
     target = release_target(layout, str(target))
-    for directory, subdirs, filenames in os.walk(target, followlinks=False):
-        directory = Path(directory)
-        for name in subdirs:
-            pre.owner_dir(directory / name, os.geteuid())
-        for name in filenames:
-            path = directory / name
-            entry = path.lstat()
-            if (not stat.S_ISREG(entry.st_mode) or entry.st_uid != os.geteuid()
-                    or entry.st_nlink != 1 or entry.st_mode & 0o022):
-                raise ValueError(f"unsafe candidate release file: {path}")
+    pre.validate_owned_tree(target, label="candidate")
     for file in pre.EXECUTABLES:
         if not target_present(target, file) or not os.access(target / file, os.X_OK):
             raise ValueError(f"missing candidate command: {file}")
@@ -472,22 +463,73 @@ def activate(layout, target, *, no_restart=False):
             "renderer_restarted": restart, "release": str(target)}
 
 
+def compatibility(action, *, no_restart=False):
+    """Orchestrate the existing owner-only compatibility lifecycle under its lock."""
+    home = Path.home()
+    verify_lock(home)
+    names = ("PREFIX", "BIN_DIR", "UNIT_DIR", "MAN_DIR")
+    destinations = tuple(Path(os.environ.get("GWAY_LCD_SOUND_" + name) or default)
+                         for name, default in zip(names, pre.canonical_paths(home)))
+    layout = Layout(home, *destinations)
+    source = Path(__file__).resolve().parents[1]
+    # Keep inspection before any recovery/staging, exactly as the former wrapper.
+    selected = pre.inspect_local(home, *destinations, source=source if action == "install" else None,
+                                 expected_source=source if action == "install" else None)
+    if action == "verify":
+        print(f"LCD Sound installation verified: {verify_installation(layout)}")
+    else:
+        changed = recover(layout)
+        print(json.dumps({"changed": changed, "recovered": changed}))
+        if action == "install":
+            prepared = pre.prepare(source, selected["revision"], Path(selected["releases"]))
+            print("installed" if prepared else "unchanged")
+            target = Path(selected["release"])
+        else:
+            target = pre.pointer(layout.releases, "previous")
+            if target is None:
+                print("No previous release available", file=sys.stderr)
+                return 1
+            pre.probe_existing(target)
+        print(json.dumps(activate(layout, target, no_restart=no_restart)))
+    # Report but never delete or replace independently installed legacy helpers.
+    for command in ("gway-eth0-node-lcd-monitor", "gway-event-sound-hotplug",
+                    "gway-toggle-gpio-sound-mute", "gway-system-notify"):
+        path = layout.bin / command
+        if path.is_file() and not path.is_symlink():
+            print(f"Warning: stale independent legacy helper retained: {path}", file=sys.stderr)
+    return 0
+
+
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "compatibility":
+        parser = argparse.ArgumentParser(description="Owner-local compatibility deployment")
+        parser.add_argument("action", choices=("install", "verify", "rollback"))
+        parser.add_argument("--no-restart", action="store_true")
+        args = parser.parse_args(argv[1:])
+        try:
+            return compatibility(args.action, no_restart=args.no_restart)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            return pre.report_failure("compatibility", exc)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("activate", "recover", "verify"))
     parser.add_argument("--home", type=Path, default=Path.home())
-    parser.add_argument("--prefix", type=Path, required=True)
-    parser.add_argument("--bin-dir", type=Path, required=True)
-    parser.add_argument("--unit-dir", type=Path, required=True)
+    parser.add_argument("--prefix", type=Path)
+    parser.add_argument("--bin-dir", type=Path)
+    parser.add_argument("--unit-dir", type=Path)
     parser.add_argument("--man-dir", type=Path)
     parser.add_argument("--canonical", action="store_true")
     parser.add_argument("--target", type=Path)
     parser.add_argument("--no-restart", action="store_true")
     args = parser.parse_args(argv)
     try:
+        destinations = (args.prefix, args.bin_dir, args.unit_dir, args.man_dir)
+        if args.canonical and all(path is None for path in destinations):
+            destinations = pre.canonical_paths(args.home)
+        elif any(path is None for path in destinations[:3]):
+            parser.error("provide prefix, bin-dir and unit-dir together, or use --canonical alone")
         verify_lock(args.home)
-        layout = Layout(args.home, args.prefix, args.bin_dir, args.unit_dir, args.man_dir,
-                        canonical=args.canonical)
+        layout = Layout(args.home, *destinations, canonical=args.canonical)
         layout.validate()
         if args.action == "recover":
             changed = recover(layout)
@@ -502,11 +544,7 @@ def main(argv=None):
             print(json.dumps(activate(layout, args.target, no_restart=args.no_restart)))
         return 0
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        print(f"LCD/Sound activation: {exc}", file=sys.stderr)
-        if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
-            print(exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else exc.stderr,
-                  file=sys.stderr)
-        return 2
+        return pre.report_failure("activation", exc)
 
 
 if __name__ == "__main__":

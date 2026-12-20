@@ -49,12 +49,16 @@
 
 - name: Set release paths
   ansible.builtin.set_fact:
-    gway_lcd_sound_release: "{{ gway_lcd_sound_prefix }}/releases/{{ (gway_lcd_sound_preflight.stdout | from_json).short }}"
-    gway_lcd_sound_current: "{{ gway_lcd_sound_prefix }}/current"
+    gway_lcd_sound_release: "{{ (gway_lcd_sound_preflight.stdout | from_json).release }}"
+    gway_lcd_sound_current: "{{ (gway_lcd_sound_preflight.stdout | from_json).current }}"
 
 - name: Require canonical derived release pointers
   ansible.builtin.assert:
     that:
+      - (gway_lcd_sound_preflight.stdout | from_json).short is match('^[0-9a-f]{12}$')
+      - (gway_lcd_sound_preflight.stdout | from_json).releases == (gway_lcd_sound_prefix ~ '/releases')
+      - gway_lcd_sound_release == (gway_lcd_sound_preflight.stdout | from_json).release
+      - gway_lcd_sound_current == (gway_lcd_sound_preflight.stdout | from_json).current
       - gway_lcd_sound_release == (gway_lcd_sound_prefix ~ '/releases/' ~ (gway_lcd_sound_preflight.stdout | from_json).short)
       - gway_lcd_sound_current == (gway_lcd_sound_prefix ~ '/current')
 
@@ -85,7 +89,7 @@
     mode: "0755"
   loop:
     - "{{ gway_lcd_sound_prefix }}"
-    - "{{ gway_lcd_sound_prefix }}/releases"
+    - "{{ (gway_lcd_sound_preflight.stdout | from_json).releases }}"
     - "{{ gway_lcd_sound_bin_dir }}"
     - "{{ gway_lcd_sound_unit_dir }}"
 
@@ -100,7 +104,7 @@
       - --revision
       - "{{ (gway_lcd_sound_preflight.stdout | from_json).revision }}"
       - --releases
-      - "{{ gway_lcd_sound_prefix }}/releases"
+      - "{{ (gway_lcd_sound_preflight.stdout | from_json).releases }}"
   register: gway_lcd_sound_prepared
   changed_when: gway_lcd_sound_prepared.stdout | trim == 'installed'
 
