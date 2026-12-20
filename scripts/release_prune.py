@@ -5,13 +5,16 @@ import argparse
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import stat
 import sys
 
+if __package__:
+    from .release_preflight import LOCAL_NAME as NAME, canonical_paths
+else:
+    from release_preflight import LOCAL_NAME as NAME, canonical_paths
+
 OWNER = "gway-lcd-sound"
-NAME = re.compile("[0-9a-f]{12}")
 HAS_PREVIOUS = True
 LIMIT = 64
 
@@ -149,12 +152,12 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if os.geteuid() == 0:
         parser.error("run as release owner, not root")
-    root = Path.home() / ".local/share" / OWNER
     if __package__:
         from .deployment_lock import LockBusy, owner_lock
     else:
         from deployment_lock import LockBusy, owner_lock
     try:
+        root = canonical_paths(Path.home())[0]
         with owner_lock(Path.home()):
             result = execute(root) if args.apply else inventory(root)
     except LockBusy as exc:

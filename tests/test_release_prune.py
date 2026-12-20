@@ -2,13 +2,15 @@
 import importlib.util
 from pathlib import Path
 import tempfile
+import sys
 import unittest
 from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/release_prune.py"
 spec = importlib.util.spec_from_file_location("owner_prune_test", SCRIPT)
 prune = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(prune)
+with patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]):
+    spec.loader.exec_module(prune)
 
 
 class ReleasePruneTests(unittest.TestCase):

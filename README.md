@@ -125,6 +125,16 @@ The local command map, conditional public aliases, executable requirements and
 help/import probe lists are defined in `scripts/release_preflight.py`. Ansible and
 the compatibility installer consume that contract rather than their own maps;
 historical direct-role map overrides, if supplied, must exactly match it.
+The shared local preflight plan derives the owner layout, full checkout revision,
+12-character release identity and release/current paths for both install
+entrypoints. The compatibility shell only validates its historical arguments and
+enters the same owner lock; the Python activation helper handles install,
+read-only verify and rollback using that plan. Prune uses the shared canonical
+root and local release-name rule, but remains a separate explicit retention
+operation: no new release format, candidate policy, or deletion on install.
+Invalid deploy options are rejected with exit 2 even without Ansible; ordinary
+install still requires Ansible. Lock contention retains exit 3.
+
 MCP staging retains its separate, narrower provider artifact requirements.
 No default installation grants privileges, installs system-wide sound/LCD aliases
 or applies optional systemd/udev templates. See the [deployment ownership contract](docs/deployment-ownership.md) for the tracked inventory, external consumers and retention boundary. Run `python3 scripts/release_preflight.py ownership` to print the source policy without inspecting or changing the host.

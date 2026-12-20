@@ -95,6 +95,35 @@ class PreflightTests(unittest.TestCase):
     def paths(self):
         return pre.paths(self.home, self.prefix, self.bin, self.unit, canonical=True)
 
+    def test_shared_plan_derives_identity_and_is_read_only(self):
+        man = self.home / ".local/share/man/man1"
+        actual = pre.inspect_local(self.home, self.prefix, self.bin, self.unit, man,
+                                   canonical=True, source=self.source, expected_source=self.source)
+        expected = {"revision": self.revision, "short": self.revision[:12],
+                    "release": str(self.releases / self.revision[:12]),
+                    "releases": str(self.releases), "current": str(self.prefix / "current")}
+        self.assertEqual(actual, expected)
+        proc = subprocess.run([sys.executable, str(SCRIPT), "inspect", "--home", str(self.home),
+                               "--prefix", str(self.prefix), "--bin-dir", str(self.bin),
+                               "--unit-dir", str(self.unit), "--man-dir", str(man),
+                               "--canonical", "--source", str(self.source)],
+                              text=True, capture_output=True, check=True)
+        self.assertEqual(json.loads(proc.stdout), expected)
+        self.assertFalse(self.prefix.exists())
+        self.assertFalse(man.exists())
+        self.assertTrue(pre.LOCAL_NAME.fullmatch(actual["short"]))
+        with self.assertRaisesRegex(ValueError, "full Git commit"):
+            pre.local_target(self.releases, actual["short"])
+
+    def test_shared_plan_refuses_corrupt_existing_release_before_recovery(self):
+        self.assertTrue(pre.prepare(self.source, self.revision, self.releases))
+        target = pre.local_target(self.releases, self.revision)
+        (target / pre.MANPAGE).write_text("tampered")
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            pre.inspect_local(self.home, self.prefix, self.bin, self.unit,
+                              canonical=True, source=self.source)
+        self.assertFalse((self.prefix / "current").exists())
+
     def test_clean_exact_release_no_bytecode_unchanged_then_detect_tamper(self):
         self.write(pre.GWAY + "__pycache__/ignored.pyc", "ignored")
         self.assertEqual(self.paths(), self.releases)
