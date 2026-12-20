@@ -5,6 +5,17 @@
       - ansible_user_uid | int != 0
     fail_msg: LCD Sound deployment must run without root privileges.
 
+- name: Require enclosing owner deployment lock
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ role_path }}/../../../scripts/deployment_lock.py"
+      - verify
+      - --home
+      - "{{ ansible_env.HOME }}"
+  changed_when: false
+  check_mode: false
+
 - name: Identify checkout revision
   ansible.builtin.command:
     argv: [git, -C, "{{ gway_lcd_sound_source }}", rev-parse, --short=12, HEAD]

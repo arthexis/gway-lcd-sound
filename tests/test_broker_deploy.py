@@ -10,6 +10,8 @@ def test_pinned_runner_rejects_wrong_revision_and_dirty_checkout(tmp_path):
     checkout = tmp_path / sha
     checkout.mkdir()
     shutil.copy2(ROOT / "broker-deploy.sh", checkout)
+    (checkout / "scripts").mkdir()
+    shutil.copy2(ROOT / "scripts/deployment_lock.py", checkout / "scripts")
     fake = tmp_path / "bin"
     fake.mkdir()
     git = fake / "git"
@@ -36,24 +38,34 @@ def test_runner_uses_fixed_deploy_command(tmp_path):
     checkout = tmp_path / sha
     checkout.mkdir()
     shutil.copy2(ROOT / "broker-deploy.sh", checkout)
+    (checkout / "scripts").mkdir()
+    shutil.copy2(ROOT / "scripts/deployment_lock.py", checkout / "scripts")
     fake = tmp_path / "bin"
     fake.mkdir()
     log = tmp_path / "calls"
     for name, body in {
         "git": 'case "$*" in *rev-parse*) echo "$FAKE_SHA";; *status*) :;; esac',
         "id": "echo 1000",
-        "ansible-playbook": 'printf "stage %s\n" "$*" >> "$LOG"',
-        "sudo": 'printf "publish %s\n" "$*" >> "$LOG"',
+        "ansible-playbook": 'python3 "$LOCK_HELPER" verify || exit 71; printf "stage %s\n" "$*" >> "$LOG"; exit "${STAGE_EXIT:-0}"',
+        "sudo": 'python3 "$LOCK_HELPER" verify --publication-releases "$HOME/.local/share/gway-lcd-sound/mcp-releases" || exit 72; printf "publish %s\n" "$*" >> "$LOG"',
     }.items():
         path = fake / name
         path.write_text("#!/bin/sh\n" + body + "\n")
         path.chmod(0o755)
     deploy = checkout / "deploy.sh"
-    deploy.write_text('#!/bin/sh\nprintf "deploy %s %s\n" "$DBUS_SESSION_BUS_ADDRESS" "$*" >> "$LOG"\n')
+    deploy.write_text('#!/bin/sh\npython3 "$LOCK_HELPER" verify || exit 73\nprintf "deploy %s %s\\n" "$DBUS_SESSION_BUS_ADDRESS" "$*" >> "$LOG"\n')
     deploy.chmod(0o644)
-    env = dict(os.environ, PATH=str(fake)+":/usr/bin:/bin", FAKE_SHA=sha, LOG=str(log))
+    env = dict(os.environ, HOME=str(tmp_path), PATH=str(fake)+":/usr/bin:/bin", FAKE_SHA=sha, LOG=str(log),
+               LOCK_HELPER=str(checkout / "scripts/deployment_lock.py"))
     subprocess.run([str(checkout/"broker-deploy.sh")], env=env, check=True)
     calls = log.read_text()
-    assert "deploy unix:path=/run/user/1000/bus" in calls
+    assert f"deploy unix:path=/run/user/{os.geteuid()}/bus" in calls
     assert calls.index("stage ") < calls.index("deploy ") < calls.index("publish ")
     assert "lcd_sound_deployment_revision="+sha in calls
+    log.unlink()
+    result = subprocess.run([str(checkout/"broker-deploy.sh")], env={**env, "STAGE_EXIT": "17"})
+    assert result.returncode == 17
+    assert log.read_text().startswith("stage ")
+    assert "publish " not in log.read_text()
+    # The failed stage released the transaction lock.
+    assert subprocess.run(["flock", "-n", str(tmp_path / ".local/state/gway-lcd-sound/deploy.lock"), "true"]).returncode == 0

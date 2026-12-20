@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tarfile
 import tempfile
 
@@ -91,7 +92,17 @@ def main():
     parser.add_argument("--releases", required=True)
     parser.add_argument("--revision", required=True)
     args = parser.parse_args()
-    print("installed" if install(args.source, args.releases, args.revision) else "unchanged")
+    # Also serialize direct CLI use; when invoked by Ansible, reuse its verified lock.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from deployment_lock import LockBusy, owner_lock
+    try:
+        with owner_lock(Path.home()):
+            print("installed" if install(args.source, args.releases, args.revision) else "unchanged")
+    except LockBusy as exc:
+        print(f"LCD/Sound: {exc}", file=sys.stderr)
+        raise SystemExit(3) from exc
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
 
 
 if __name__ == "__main__":

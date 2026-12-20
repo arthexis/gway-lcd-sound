@@ -16,6 +16,8 @@ def test_versioned_install_verify_and_rollback(tmp_path):
     shutil.copytree(ROOT / "docs" / "man" / "man1", checkout / "docs" / "man" / "man1")
     shutil.copy2(ROOT / "scripts" / "deploy" / "install.sh",
                  checkout / "scripts" / "deploy" / "install.sh")
+    shutil.copy2(ROOT / "scripts" / "deployment_lock.py",
+                 checkout / "scripts" / "deployment_lock.py")
     fakebin = tmp_path / "fakebin"
     fakebin.mkdir()
     git = fakebin / "git"

@@ -15,6 +15,16 @@
           - lookup('pipe', 'id -u') == '0'
           - lcd_sound_revision is defined
           - lcd_sound_revision is match('^[a-f0-9]{40}$')
+    - name: Require enclosing owner transaction before privileged publication
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ playbook_dir }}/../../scripts/deployment_lock.py"
+          - verify
+          - --publication-releases
+          - "{{ lcd_sound_release_root }}"
+      changed_when: false
+      check_mode: false
     - name: Validate optional broker checkout and runner
       when: lcd_sound_deployment_checkout is defined
       block:

@@ -33,8 +33,13 @@ jobs:
         run: |
           mkdir -p "$HOME"
           revision=$(git rev-parse HEAD)
-          ansible-playbook ansible/playbooks/stage-mcp-release.yml -i localhost, -c local -e "lcd_sound_revision=$revision"
-          ansible-playbook ansible/playbooks/stage-mcp-release.yml -i localhost, -c local -e "lcd_sound_revision=$revision"
+          if ansible-playbook ansible/playbooks/stage-mcp-release.yml -i localhost, -c local -e "lcd_sound_revision=$revision"; then
+            echo "Unlocked stage unexpectedly succeeded" >&2
+            exit 1
+          fi
+          test ! -e "$HOME/.local/share/gway-lcd-sound/mcp-releases"
+          python3 scripts/deployment_lock.py run -- ansible-playbook ansible/playbooks/stage-mcp-release.yml -i localhost, -c local -e "lcd_sound_revision=$revision"
+          python3 scripts/deployment_lock.py run -- ansible-playbook ansible/playbooks/stage-mcp-release.yml -i localhost, -c local -e "lcd_sound_revision=$revision"
           test -x "$HOME/.local/share/gway-lcd-sound/mcp-releases/$revision/scripts/gway/lcd-sound-mcp"
           test -z "$(find "$HOME/.local/share/gway-lcd-sound/mcp-releases" -maxdepth 1 -name '.staging.*' -print -quit)"
       - name: Exercise MCP manifest rollback and convergence in temporary CI paths
@@ -52,15 +57,21 @@ jobs:
           cp "$registry/lcd_sound.json" "${{ runner.temp }}/previous-manifest.json"
           ansible_bin=$(command -v ansible-playbook)
           vars="lcd_sound_revision=$revision lcd_sound_release_root=$releases lcd_sound_manifest_dir=$registry lcd_sound_manifest_path=$registry/lcd_sound.json"
-          if sudo -n "$ansible_bin" ansible/playbooks/publish-mcp.yml -i localhost, -c local -e "$vars lcd_sound_test_inject_verify_failure=true"; then
+          # An unwrapped root publication must fail before changing the registry.
+          if sudo -n "$ansible_bin" ansible/playbooks/publish-mcp.yml -i localhost, -c local -e "$vars"; then
+            echo "Unlocked publication unexpectedly succeeded" >&2
+            exit 1
+          fi
+          cmp "$registry/lcd_sound.json" "${{ runner.temp }}/previous-manifest.json"
+          if python3 scripts/deployment_lock.py run -- sudo -n "$ansible_bin" ansible/playbooks/publish-mcp.yml -i localhost, -c local -e "$vars lcd_sound_test_inject_verify_failure=true"; then
             echo "Fault-injected publication unexpectedly succeeded" >&2
             exit 1
           fi
           cmp "$registry/lcd_sound.json" "${{ runner.temp }}/previous-manifest.json"
           python -c 'import json,sys; assert json.load(open(sys.argv[1])) == json.load(open(sys.argv[2]))' "$registry/lcd_sound.json" "${{ runner.temp }}/previous-manifest.json"
-          sudo -n "$ansible_bin" ansible/playbooks/publish-mcp.yml -i localhost, -c local -e "$vars"
+          python3 scripts/deployment_lock.py run -- sudo -n "$ansible_bin" ansible/playbooks/publish-mcp.yml -i localhost, -c local -e "$vars"
           cp "$registry/lcd_sound.json" "${{ runner.temp }}/published-manifest.json"
-          sudo -n "$ansible_bin" ansible/playbooks/publish-mcp.yml -i localhost, -c local -e "$vars"
+          python3 scripts/deployment_lock.py run -- sudo -n "$ansible_bin" ansible/playbooks/publish-mcp.yml -i localhost, -c local -e "$vars"
           cmp "$registry/lcd_sound.json" "${{ runner.temp }}/published-manifest.json"
           python -c 'import json,sys; m=json.load(open(sys.argv[1])); assert m["revision"] == sys.argv[2]' "$registry/lcd_sound.json" "$revision"
       - name: Deploy LCD Sound in isolated HOME
@@ -68,6 +79,11 @@ jobs:
           HOME: ${{ runner.temp }}/lcd-sound-home
         run: |
           mkdir -p "$HOME"
+          if ANSIBLE_ROLES_PATH="$GITHUB_WORKSPACE/ansible/roles" ansible-playbook ansible/playbooks/install.yml -i localhost, -c local; then
+            echo "Unlocked install unexpectedly succeeded" >&2
+            exit 1
+          fi
+          test ! -e "$HOME/.local/share/gway-lcd-sound/current"
           sh deploy.sh
           test -L "$HOME/.local/share/gway-lcd-sound/current"
           test -x "$HOME/.local/bin/lcd-lockfile-runner"
