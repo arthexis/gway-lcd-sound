@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import stat
+import sys
 
 OWNER = "gway-lcd-sound"
 NAME = re.compile("[0-9a-f]{12}")
@@ -147,24 +147,18 @@ def main(argv=None):
     if os.geteuid() == 0:
         parser.error("run as release owner, not root")
     root = Path.home() / ".local/share" / OWNER
-    # Shared with canonical deployment and any direct installer.
-    state = Path.home() / ".local/state" / OWNER
-    if state.is_symlink() or state.parent.is_symlink():
-        parser.error("unsafe lock directory")
-    state.mkdir(parents=True, exist_ok=True)
-    lock = state / "deploy.lock"
-    fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    if __package__:
+        from .deployment_lock import LockBusy, owner_lock
+    else:
+        from deployment_lock import LockBusy, owner_lock
     try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
-            parser.error("unsafe deployment lock")
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            parser.error("deployment or pruning already in progress")
-        result = execute(root) if args.apply else inventory(root)
-    finally:
-        os.close(fd)
+        with owner_lock(Path.home()):
+            result = execute(root) if args.apply else inventory(root)
+    except LockBusy as exc:
+        print(f"LCD/Sound: {exc}", file=sys.stderr)
+        return 3
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     print(json.dumps(result, indent=2, sort_keys=True) if args.json else format_result(result))
     return 1 if result["errors"] else 0
 

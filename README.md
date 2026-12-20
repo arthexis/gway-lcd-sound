@@ -35,6 +35,13 @@ there is no shell shortcut that can overlook managed unit drift. An unchanged
 healthy installation requires no renderer restart. The verifier uses local
 help-only probes and does not display messages or play sound.
 
+Deployment, compatibility install/verify/rollback, pruning, and MCP staging and
+publication use the same owner-scoped `~/.local/state/gway-lcd-sound/deploy.lock`.
+The regular owner-only 0600 lock is never deleted; contenders wait up to three
+60-second intervals before failing. Mutating direct Ansible invocations require
+an enclosing lock (`python3 scripts/deployment_lock.py run -- ansible-playbook ...`);
+use `sh deploy.sh` for ordinary install. Syntax checks do not execute the guard.
+
 This non-root role does not recreate or replace legacy `/usr/local/bin/lcd`
 or `/usr/local/bin/sound`. Host-level consumers should use the release-owned
 commands or be explicitly migrated by their owning administrative setup.

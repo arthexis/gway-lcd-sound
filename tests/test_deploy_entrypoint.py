@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -57,6 +58,7 @@ class DeployEntrypointTests(unittest.TestCase):
         self.assertFalse(self.log.exists())
 
     def test_install_delegates_to_one_role_and_preserves_arguments(self):
+        (self.fakebin / "python3").symlink_to(sys.executable)
         self.fake("ansible-playbook",
                   """printf '%s\\n' "$ANSIBLE_ROLES_PATH" "$@" > "$LOG" """)
         result = self.deploy()
