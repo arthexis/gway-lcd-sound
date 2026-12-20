@@ -3,7 +3,10 @@
   ansible.builtin.assert:
     that:
       - ansible_user_uid | int != 0
-    fail_msg: LCD Sound deployment must run without root privileges.
+      - not ansible_check_mode
+      - ansible_connection == "local"
+      - ansible_play_hosts_all | length == 1
+    fail_msg: LCD Sound deployment requires one non-root local owner; check mode is unsupported.
 
 - name: Require enclosing owner deployment lock
   ansible.builtin.command:
@@ -16,16 +19,42 @@
   changed_when: false
   check_mode: false
 
-- name: Identify checkout revision
+- name: Validate checkout, owner and destinations before release mutation
   ansible.builtin.command:
-    argv: [git, -C, "{{ gway_lcd_sound_source }}", rev-parse, --short=12, HEAD]
-  register: gway_lcd_sound_revision
+    argv:
+      - python3
+      - "{{ role_path }}/../../../scripts/release_preflight.py"
+      - inspect
+      - --source
+      - "{{ gway_lcd_sound_source }}"
+      - --expected-source
+      - "{{ role_path }}/../../.."
+      - --home
+      - "{{ ansible_env.HOME }}"
+      - --prefix
+      - "{{ gway_lcd_sound_prefix }}"
+      - --bin-dir
+      - "{{ gway_lcd_sound_bin_dir }}"
+      - --unit-dir
+      - "{{ gway_lcd_sound_unit_dir }}"
+      - --canonical
+      - --commands
+      - "{{ gway_lcd_sound_commands | to_json }}"
+      - --public
+      - "{{ gway_lcd_sound_public_commands | to_json }}"
+  register: gway_lcd_sound_preflight
   changed_when: false
 
 - name: Set release paths
   ansible.builtin.set_fact:
-    gway_lcd_sound_release: "{{ gway_lcd_sound_prefix }}/releases/{{ gway_lcd_sound_revision.stdout }}"
+    gway_lcd_sound_release: "{{ gway_lcd_sound_prefix }}/releases/{{ (gway_lcd_sound_preflight.stdout | from_json).short }}"
     gway_lcd_sound_current: "{{ gway_lcd_sound_prefix }}/current"
+
+- name: Require canonical derived release pointers
+  ansible.builtin.assert:
+    that:
+      - gway_lcd_sound_release == (gway_lcd_sound_prefix ~ '/releases/' ~ (gway_lcd_sound_preflight.stdout | from_json).short)
+      - gway_lcd_sound_current == (gway_lcd_sound_prefix ~ '/current')
 
 - name: Create installation directories
   ansible.builtin.file:
@@ -38,134 +67,20 @@
     - "{{ gway_lcd_sound_bin_dir }}"
     - "{{ gway_lcd_sound_unit_dir }}"
 
-- name: Inspect immutable release
-  ansible.builtin.stat:
-    path: "{{ gway_lcd_sound_release }}"
-    follow: false
-  register: gway_lcd_sound_existing
-
-- name: Verify existing release imports
+- name: Prepare or verify exact committed immutable release
   ansible.builtin.command:
     argv:
       - python3
-      - -c
-      - >-
-        import pathlib,sys;
-        sys.path.insert(0,str(pathlib.Path(sys.argv[1]).resolve()));
-        import lcd_engine.hardware.discovery;
-        import lcd_engine.system_info.collectors;
-        import sound_engine.events;
-        import event_engine.app_observer;
-        import event_engine.observer_lock;
-        import event_engine.notification_journal
-      - "{{ gway_lcd_sound_release }}/scripts/gway"
-  register: gway_lcd_sound_existing_probe
-  changed_when: false
-  failed_when: false
-  when: gway_lcd_sound_existing.stat.exists | default(false)
-
-- name: Reject incomplete immutable release
-  ansible.builtin.assert:
-    that:
-      - gway_lcd_sound_existing.stat.isdir | default(false)
-      - gway_lcd_sound_existing_probe.rc | default(1) == 0
-    fail_msg: Existing immutable LCD Sound release is incomplete; refusing to modify it.
-  when: gway_lcd_sound_existing.stat.exists | default(false)
-
-- name: Create release staging directory
-  ansible.builtin.tempfile:
-    state: directory
-    path: "{{ gway_lcd_sound_prefix }}/releases"
-    prefix: .staging.
-  register: gway_lcd_sound_staging
-  when: not (gway_lcd_sound_existing.stat.exists | default(false))
-
-- name: Prepare immutable release
-  when: not (gway_lcd_sound_existing.stat.exists | default(false))
-  block:
-    - name: Copy executable sources into staging
-      ansible.builtin.copy:
-        src: "{{ gway_lcd_sound_source }}/scripts/gway/"
-        dest: "{{ gway_lcd_sound_staging.path }}/scripts/gway/"
-        mode: preserve
-
-    - name: Ensure staged command entry points are executable
-      ansible.builtin.file:
-        path: "{{ gway_lcd_sound_staging.path }}/scripts/gway/{{ item }}"
-        mode: "0755"
-      loop: "{{ gway_lcd_sound_release_executables }}"
-
-    - name: Inspect optional observer unit
-      ansible.builtin.stat:
-        path: "{{ gway_lcd_sound_source }}/scripts/deploy/systemd/user/gway-app-observer.service"
-      register: gway_lcd_sound_observer_source
-
-    - name: Create observer unit staging directory
-      ansible.builtin.file:
-        path: "{{ gway_lcd_sound_staging.path }}/scripts/deploy/systemd/user"
-        state: directory
-        mode: "0755"
-      when: gway_lcd_sound_observer_source.stat.exists
-
-    - name: Copy observer unit into staging
-      ansible.builtin.copy:
-        src: "{{ gway_lcd_sound_source }}/scripts/deploy/systemd/user/gway-app-observer.service"
-        dest: "{{ gway_lcd_sound_staging.path }}/scripts/deploy/systemd/user/gway-app-observer.service"
-        mode: "0644"
-      when: gway_lcd_sound_observer_source.stat.exists
-
-    - name: Verify staged imports
-      ansible.builtin.command:
-        argv:
-          - python3
-          - -c
-          - >-
-            import pathlib,sys;
-            sys.path.insert(0,str(pathlib.Path(sys.argv[1]).resolve()));
-            import lcd_engine.hardware.discovery;
-            import lcd_engine.system_info.collectors;
-            import sound_engine.events;
-            import event_engine.app_observer;
-            import event_engine.observer_lock;
-            import event_engine.notification_journal
-          - "{{ gway_lcd_sound_staging.path }}/scripts/gway"
-      changed_when: false
-
-    - name: Publish immutable release
-      ansible.builtin.command:
-        argv: [mv, "{{ gway_lcd_sound_staging.path }}", "{{ gway_lcd_sound_release }}"]
-      changed_when: true
-  always:
-    - name: Remove unused staging directory
-      ansible.builtin.file:
-        path: "{{ gway_lcd_sound_staging.path }}"
-        state: absent
-
-- name: Verify candidate commands and local playback/display dependencies
-  ansible.builtin.stat:
-    path: "{{ gway_lcd_sound_release }}/scripts/gway/{{ item }}"
-    get_checksum: false
-  loop: "{{ gway_lcd_sound_release_executables }}"
-  register: gway_lcd_sound_command_files
-
-- name: Require every candidate command to be executable
-  ansible.builtin.assert:
-    that:
-      - item.stat.isreg | default(false)
-      - item.stat.executable | default(false)
-    fail_msg: "Missing or non-executable candidate command: {{ item.item }}"
-  loop: "{{ gway_lcd_sound_command_files.results }}"
-
-- name: Inspect public command ownership marker
-  ansible.builtin.stat:
-    path: "{{ gway_lcd_sound_release }}/scripts/gway/.transparent-public-cli-v1"
-  register: gway_lcd_sound_public_marker
-
-- name: Require the release public command contract
-  ansible.builtin.assert:
-    that:
-      - gway_lcd_sound_public_marker.stat.isreg | default(false)
-    fail_msg: Candidate release is missing its public LCD Sound command ownership marker.
+      - "{{ role_path }}/../../../scripts/release_preflight.py"
+      - prepare
+      - --source
+      - "{{ gway_lcd_sound_source }}"
+      - --revision
+      - "{{ (gway_lcd_sound_preflight.stdout | from_json).revision }}"
+      - --releases
+      - "{{ gway_lcd_sound_prefix }}/releases"
+  register: gway_lcd_sound_prepared
+  changed_when: gway_lcd_sound_prepared.stdout | trim == 'installed'
 
 - name: Inspect existing public command paths without following symlinks
   ansible.builtin.stat:
@@ -329,6 +244,7 @@
     - gway-sound-route
   environment:
     GWAY_LCD_SOUND_FORCE_LOCAL: "1"
+    PYTHONDONTWRITEBYTECODE: "1"
   changed_when: false
 
 - name: Verify active release target

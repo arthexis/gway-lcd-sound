@@ -18,6 +18,7 @@ action="${1:-}"
 restart=1
 [[ "${2:-}" == --no-restart ]] && restart=0
 [[ -z "${2:-}" || "${2:-}" == --no-restart ]] || usage
+[[ "$#" -le 2 ]] || usage
 
 # Share the owner lock with Ansible and the broker; never trust a marker alone.
 source_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -34,6 +35,11 @@ releases="$prefix/releases"
 unit_dir="${GWAY_LCD_SOUND_UNIT_DIR:-$HOME/.config/systemd/user}"
 man_dir="${GWAY_LCD_SOUND_MAN_DIR:-$HOME/.local/share/man/man1}"
 observer_unit="gway-app-observer.service"
+preflight="$source_dir/scripts/release_preflight.py"
+preflight_args=(inspect --home "$HOME" --prefix "$prefix" --bin-dir "$bin_dir" --unit-dir "$unit_dir" --man-dir "$man_dir")
+if [[ "$action" == install ]]; then preflight_args+=(--source "$source_dir" --expected-source "$source_dir"); fi
+preflight_result="$(python3 "$preflight" "${preflight_args[@]}")"
+export PYTHONDONTWRITEBYTECODE=1 GWAY_LCD_SOUND_FORCE_LOCAL=1
 
 # Entry-point symlinks stay fixed, while their resolved targets switch releases.
 commands=(
@@ -196,34 +202,10 @@ maybe_restart() {
 
 case "$action" in
   install)
-    mkdir -p "$releases"
-    version="$(git -C "$source_dir" rev-parse --short=12 HEAD 2>/dev/null || date +%Y%m%d%H%M%S)"
+    revision="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["revision"])' "$preflight_result")"
+    version="${revision:0:12}"
     target="$releases/$version"
-    if [[ ! -d "$target" ]]; then
-      staging="$(mktemp -d "$releases/.staging.XXXXXXXX")"
-      trap 'rm -rf "$staging"' EXIT
-      mkdir -p "$staging/scripts"
-      cp -a "$source_dir/scripts/gway" "$staging/scripts/gway"
-      mkdir -p "$staging/docs/man/man1"
-      cp "$source_dir/docs/man/man1/gway-lcd-sound.1" "$staging/docs/man/man1/gway-lcd-sound.1"
-      if [[ -f "$source_dir/scripts/deploy/systemd/user/$observer_unit" ]]; then
-        mkdir -p "$staging/scripts/deploy/systemd/user"
-        cp "$source_dir/scripts/deploy/systemd/user/$observer_unit" "$staging/scripts/deploy/systemd/user/$observer_unit"
-      fi
-      chmod 0755 "$staging/scripts/gway/lcd-actions-runner-status" "$staging/scripts/gway/gway_app_observer.py" "$staging/scripts/gway/github-actions-sound-hook" "$staging/scripts/gway/github-actions-job-started" "$staging/scripts/gway/github-actions-job-completed" "$staging/scripts/gway/gway-lcd-sound" "$staging/scripts/gway/gway-sound-route" "$staging/scripts/gway/gway-lcd-route" "$staging/scripts/gway/sound.sh" "$staging/scripts/gway/gway-toggle-gpio-sound-mute"
-      PYTHONDONTWRITEBYTECODE=1 python3 - "$staging/scripts/gway" <<'PY'
-import pathlib, sys
-sys.path.insert(0, str(pathlib.Path(sys.argv[1]).resolve()))
-import lcd_engine.hardware.discovery
-import lcd_engine.system_info.collectors
-import sound_engine.events
-import sound_engine.cli
-import sound_music
-import sound_gpio_lock
-PY
-      mv "$staging" "$target"
-      trap - EXIT
-    fi
+    python3 "$preflight" prepare --source "$source_dir" --revision "$revision" --releases "$releases"
     old=""
     if resolve_current; then old="$(readlink -f "$current")"; fi
     if [[ -n "$old" && "$old" != "$target" ]]; then
@@ -238,11 +220,14 @@ PY
     maybe_restart
     ;;
   verify)
+    resolve_current || { echo "No active LCD Sound release" >&2; exit 1; }
+    python3 "$preflight" probe-existing --target "$(readlink -f "$current")"
     verify
     ;;
   rollback)
     [[ -L "$previous" ]] || { echo "No previous release available" >&2; exit 1; }
     prior="$(readlink -f "$previous")"
+    python3 "$preflight" probe-existing --target "$prior"
     old=""
     if resolve_current; then old="$(readlink -f "$current")"; fi
     if ! activate "$prior" || ! verify; then

@@ -49,14 +49,14 @@ jobs:
           set -eu
           revision=$(git rev-parse HEAD)
           releases="$HOME/.local/share/gway-lcd-sound/mcp-releases"
-          registry="${{ runner.temp }}/mcp-registry-test"
+          registry="$HOME/mcp-registry-test"
           mkdir -p "$registry"
           printf '%s\n' '{"source_id":"previous","revision":"prior"}' > "$registry/lcd_sound.json"
           sudo -n chown root:root "$registry/lcd_sound.json"
           sudo -n chmod 0644 "$registry/lcd_sound.json"
           cp "$registry/lcd_sound.json" "${{ runner.temp }}/previous-manifest.json"
           ansible_bin=$(command -v ansible-playbook)
-          vars="lcd_sound_revision=$revision lcd_sound_release_root=$releases lcd_sound_manifest_dir=$registry lcd_sound_manifest_path=$registry/lcd_sound.json"
+          vars="lcd_sound_revision=$revision lcd_sound_release_root=$releases lcd_sound_manifest_dir=$registry lcd_sound_manifest_path=$registry/lcd_sound.json lcd_sound_test_registry=true"
           # An unwrapped root publication must fail before changing the registry.
           if sudo -n "$ansible_bin" ansible/playbooks/publish-mcp.yml -i localhost, -c local -e "$vars"; then
             echo "Unlocked publication unexpectedly succeeded" >&2
@@ -79,11 +79,31 @@ jobs:
           HOME: ${{ runner.temp }}/lcd-sound-home
         run: |
           mkdir -p "$HOME"
+          sh deploy.sh --syntax-check
+          test ! -e "$HOME/.local/state/gway-lcd-sound/deploy.lock"
+          if sh deploy.sh --check; then exit 1; fi
+          if sh deploy.sh -e "gway_lcd_sound_prefix=$HOME/override"; then exit 1; fi
+          test ! -e "$HOME/.local/state/gway-lcd-sound/deploy.lock"
+          test ! -e "$HOME/override"
           if ANSIBLE_ROLES_PATH="$GITHUB_WORKSPACE/ansible/roles" ansible-playbook ansible/playbooks/install.yml -i localhost, -c local; then
             echo "Unlocked install unexpectedly succeeded" >&2
             exit 1
           fi
           test ! -e "$HOME/.local/share/gway-lcd-sound/current"
+          if ANSIBLE_ROLES_PATH="$GITHUB_WORKSPACE/ansible/roles" python3 scripts/deployment_lock.py run -- ansible-playbook ansible/playbooks/install.yml -i localhost, -c local -e "gway_lcd_sound_prefix=$HOME/override"; then
+            echo "Overridden install path unexpectedly accepted" >&2
+            exit 1
+          fi
+          test ! -e "$HOME/override"
+          touch "$GITHUB_WORKSPACE/lcd-sound-ci-untracked"
+          trap 'rm -f "$GITHUB_WORKSPACE/lcd-sound-ci-untracked"' EXIT
+          if sh deploy.sh; then
+            echo "Dirty checkout unexpectedly accepted" >&2
+            exit 1
+          fi
+          test ! -e "$HOME/.local/share/gway-lcd-sound/current"
+          rm "$GITHUB_WORKSPACE/lcd-sound-ci-untracked"
+          trap - EXIT
           sh deploy.sh
           test -L "$HOME/.local/share/gway-lcd-sound/current"
           test -x "$HOME/.local/bin/lcd-lockfile-runner"

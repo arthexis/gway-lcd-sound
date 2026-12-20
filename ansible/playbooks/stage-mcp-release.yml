@@ -12,6 +12,11 @@
       ansible.builtin.assert:
         that:
           - ansible_user_uid | int != 0
+          - not ansible_check_mode
+          - ansible_connection == "local"
+          - ansible_play_hosts_all | length == 1
+          - lcd_sound_source == playbook_dir ~ "/../.."
+          - lcd_sound_release_root == ansible_env.HOME ~ "/.local/share/gway-lcd-sound/mcp-releases"
           - lcd_sound_revision is defined
           - lcd_sound_revision is match('^[a-f0-9]{40}$')
     - name: Require enclosing owner deployment lock

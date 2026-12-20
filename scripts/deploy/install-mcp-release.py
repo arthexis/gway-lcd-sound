@@ -70,6 +70,8 @@ def install(source, releases, revision):
                     raise ValueError("unsafe_archive_entry")
                 if member.name not in ("scripts", "scripts/gway") and not member.name.startswith("scripts/gway/"):
                     continue
+                if "__pycache__" in parts or member.name.endswith((".pyc", ".pyo", ".pyd")):
+                    raise ValueError("committed_bytecode")
                 target = staged / member.name
                 if member.isdir():
                     target.mkdir(parents=True, exist_ok=True)
@@ -95,13 +97,23 @@ def main():
     # Also serialize direct CLI use; when invoked by Ansible, reuse its verified lock.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from deployment_lock import LockBusy, owner_lock
+    from release_preflight import owner_path, checkout
     try:
-        with owner_lock(Path.home()):
+        home = Path.home()
+        releases = Path(args.releases)
+        if releases != home / ".local/share/gway-lcd-sound/mcp-releases":
+            raise ValueError("MCP releases must use the canonical owner directory")
+        owner_path(home, releases)
+        if checkout(Path(os.path.abspath(args.source))) != args.revision:
+            raise ValueError("revision_mismatch")
+        with owner_lock(home):
+            owner_path(home, releases)
+            owner_path(home, releases / args.revision)
             print("installed" if install(args.source, args.releases, args.revision) else "unchanged")
     except LockBusy as exc:
         print(f"LCD/Sound: {exc}", file=sys.stderr)
         raise SystemExit(3) from exc
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
         parser.error(str(exc))
 
 
