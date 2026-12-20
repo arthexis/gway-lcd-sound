@@ -20,7 +20,7 @@ For the selected repository SHA, record the attempted SHA, installed release
 SHA, installer result and the output of:
 
 ```bash
-bash scripts/deploy/install.sh verify
+sh deploy.sh --verify
 readlink -f /home/arthe/.local/share/gway-lcd-sound/current
 readlink -f /home/arthe/.local/bin/gway-lcd-sound
 /home/arthe/.local/bin/gway-lcd-sound --help

@@ -10,6 +10,14 @@ if [ "${1:-}" = "--prune" ]; then
   shift
   exec python3 "$ROOT/scripts/release_prune.py" "$@"
 fi
+# Verify the canonical user installation without Ansible or any reconciliation.
+if [ "${1:-}" = "--verify" ]; then
+  [ "$#" -eq 1 ] || { echo "--verify must be used alone" >&2; exit 2; }
+  exec python3 "$ROOT/scripts/deployment_lock.py" run -- python3 "$ROOT/scripts/release_activation.py" verify \
+    --home "$HOME" --prefix "$HOME/.local/share/gway-lcd-sound" \
+    --bin-dir "$HOME/.local/bin" --unit-dir "$HOME/.config/systemd/user" \
+    --man-dir "$HOME/.local/share/man/man1" --canonical
+fi
 command -v ansible-playbook >/dev/null 2>&1 || { echo "ansible-playbook is required" >&2; exit 1; }
 
 # Only explicit local install/verbosity and single informational modes are supported.
@@ -25,7 +33,7 @@ esac
 for arg in "$@"; do
   case "$arg" in
     -v|-vv|-vvv|-vvvv|--verbose) ;;
-    *) echo "Unsupported deployment option: $arg (use sh deploy.sh, -v, or an informational mode)" >&2; exit 2;;
+    *) echo "Unsupported deployment option: $arg (use sh deploy.sh, --verify, --prune, -v, or an informational mode)" >&2; exit 2;;
   esac
 done
 

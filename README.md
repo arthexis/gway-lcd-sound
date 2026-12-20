@@ -59,9 +59,12 @@ blocks deployment; resolve the conflict deliberately rather than overwrite it.
 
 Activation writes a private, durable `activation.pending.json` before changing
 managed links; `current` is switched last. Verification failure compensates
-all recorded changes, including a compatibility `previous` pointer. A surviving
-journal blocks pruning and is reconciled on the next install/rollback with the
-same destination layout. Unexpected outside edits block recovery rather than
+all recorded changes, including the shared `previous` pointer and user manual
+page. A surviving journal blocks pruning and is reconciled on the next
+install/rollback with the same destination layout. The default Ansible and
+compatibility layouts can also compensate each other's journals and the older
+Ansible journal without the manual/previous entries; custom layouts remain
+isolated. Unexpected outside edits block recovery rather than
 being overwritten. Do not remove a pending journal to force a deployment.
 
 For an active local renderer, the separate `renderer-restart.pending` obligation
@@ -86,10 +89,17 @@ bash scripts/deploy/install.sh verify
 bash scripts/deploy/install.sh rollback
 ```
 
-The compatibility installer also requires a clean Git checkout for install
+Both canonical Ansible install and compatibility install maintain the same
+`previous` pointer on a real revision switch and `~/.local/share/man/man1/gway-lcd-sound.1`
+link. Same-revision repair does not change rollback history. An existing
+unrecognized manual link or regular file is a conflict, never overwritten. There
+is no invented previous release on first install or same-SHA migration; historical
+rollback pointers are preserved until the next actual release switch.
+
+The compatibility installer requires a clean Git checkout for install
 (no timestamp fallback), accepts only owner-contained non-overlapping destination
-overrides, and validates legacy rollback pointers before activation. It retains the
-compatibility `previous` pointer and user manual page. It restarts only a previously
+overrides, and validates legacy rollback pointers before activation. It remains
+Ansible-free and supports rollback to historical pre-public-alias releases. It restarts only a previously
 active renderer or recovers an outstanding restart obligation; `--no-restart` is
 available for CI or isolated tests, but never suppresses a pending obligation.
 Explicit `verify` is read-only with respect to deployment state: it checks the same
@@ -101,13 +111,15 @@ restarting services, or clearing pending records.
 | Entrypoint | Purpose and authority |
 | --- | --- |
 | `sh deploy.sh` | Default non-root, local Ansible install/repair; no packages, MCP publication or optional service activation. |
+| `sh deploy.sh --verify` | Verify the canonical owner installation without Ansible, link repair or service changes; uses the shared lock. |
 | `sh deploy.sh --prune` | Separate owner-locked dry-run retention report; deletion requires explicit `--apply`. |
 | `bash scripts/deploy/install.sh install\|verify\|rollback` | Supported compatibility entrypoint; owner-contained paths, manual page and previous pointer. |
 | `ansible/playbooks/install.yml` | Direct local Ansible execution only through the owner lock as described above; canonical destination paths. |
 | `ansible/playbooks/stage-mcp-release.yml` and `publish-mcp.yml` | Explicit opt-in full-SHA provider staging and separate root manifest publication; see [broker deployment](docs/broker-deployment.md). |
 | `broker-deploy.sh` | Existing authorized, pinned provider runner; serializes staging, local install and privileged publication. |
 | `ansible/playbooks/music-audio.yml` | Explicit optional Debian-family MIDI package provisioning with `gway_music_audio_install=true`; separate privileged operation, never part of default install. |
-| `scripts/deploy/migrate-sound-command.sh` and tracked systemd/udev templates | Separate legacy/system-level administration, not automatic installation or cleanup. |
+| `scripts/deploy/migrate-sound-command.sh inspect\|adopt\|verify` | Explicit owner-only direct local sound adoption under the shared lock; retains the original target receipt, never changes system commands or runs by default. |
+| Tracked systemd/udev templates | Separate system-level administration, not automatic installation or cleanup. |
 
 The local command map, conditional public aliases, executable requirements and
 help/import probe lists are defined in `scripts/release_preflight.py`. Ansible and
@@ -129,6 +141,11 @@ gway-lcd-sound mute toggle --status
 gway-lcd-sound notify --subject "GWAY status" --body "ready" --dry-run
 man gway-lcd-sound
 ```
+
+For canonical installations, prefer `sh deploy.sh --verify`; use the compatibility
+verifier for custom paths and historical pre-alias releases. Retain `install.sh`
+for explicit `--no-restart` or Ansible-free callers and rollback. The operator
+runbooks for the canonical field installation now use the canonical verifier.
 
 The installer reports, but does not replace or delete, stale independent legacy
 helpers. The tracked systemd templates now use the dispatcher; applying those

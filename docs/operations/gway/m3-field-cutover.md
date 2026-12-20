@@ -11,7 +11,7 @@ Run as the host operator, using the intended `arthe` account for user commands:
 
 ```bash
 set -euo pipefail
-bash scripts/deploy/install.sh verify
+sh deploy.sh --verify
 /home/arthe/.local/bin/gway-lcd-sound --help
 systemctl cat gway-eth0-node-lcd.service
 systemctl cat 'gway-event-sound-hotplug@.service'

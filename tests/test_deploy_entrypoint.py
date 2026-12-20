@@ -51,6 +51,21 @@ class DeployEntrypointTests(unittest.TestCase):
         )
         self.assertFalse((self.home / ".local/state").exists())
 
+    def test_verify_does_not_require_ansible_and_cannot_override_layout(self):
+        self.fake("python3", """printf '%s\n' "$@" > "$LOG" """)
+        result = self.deploy("--verify")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.log.read_text().splitlines(), [
+            str(ROOT / "scripts/deployment_lock.py"), "run", "--", "python3",
+            str(ROOT / "scripts/release_activation.py"), "verify",
+            "--home", str(self.home), "--prefix", str(self.home / ".local/share/gway-lcd-sound"),
+            "--bin-dir", str(self.home / ".local/bin"), "--unit-dir", str(self.home / ".config/systemd/user"),
+            "--man-dir", str(self.home / ".local/share/man/man1"), "--canonical",
+        ])
+        self.log.unlink()
+        self.assertEqual(self.deploy("--verify", "--no-restart").returncode, 2)
+        self.assertFalse(self.log.exists())
+
     def test_install_requires_ansible(self):
         result = self.deploy()
         self.assertNotEqual(result.returncode, 0)

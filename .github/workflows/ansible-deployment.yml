@@ -96,7 +96,7 @@ jobs:
           fi
           test ! -e "$HOME/override"
           # Historical role overrides may assert the contract but cannot alter it.
-          for vars in '{"gway_lcd_sound_commands":{"sound":"sound.sh"}}' '{"gway_lcd_sound_public_commands":{"sound":"external"}}'; do
+          for vars in '{"gway_lcd_sound_commands":{"sound":"sound.sh"}}' '{"gway_lcd_sound_public_commands":{"sound":"external"}}' '{"gway_lcd_sound_man_dir":"/tmp/unknown-man"}'; do
             if ANSIBLE_ROLES_PATH="$GITHUB_WORKSPACE/ansible/roles" python3 scripts/deployment_lock.py run -- ansible-playbook ansible/playbooks/install.yml -i localhost, -c local -e "$vars"; then
               echo "Overridden command mapping unexpectedly accepted" >&2
               exit 1
@@ -124,6 +124,8 @@ jobs:
           done
           test -x "$prefix/current/scripts/gway/sound.sh"
           test -x "$prefix/current/scripts/gway/lcd_control.py"
+          test "$(readlink "$HOME/.local/share/man/man1/gway-lcd-sound.1")" = "$prefix/current/docs/man/man1/gway-lcd-sound.1"
+          sh deploy.sh --verify
           GWAY_LCD_SOUND_FORCE_LOCAL=1 "$bin/lcd" --help
           GWAY_LCD_SOUND_FORCE_LOCAL=1 "$bin/sound" --help
       - name: Redeploy same SHA and verify idempotency
@@ -303,4 +305,31 @@ jobs:
           sh "$checkout/deploy.sh"
           test ! -e "$prefix/activation.pending.json"
           test "$(readlink "$prefix/current")" = "$retained"
+          test "$(wc -l < "$HOME/restarts")" -eq 5
+          # Interoperate with the still-supported Ansible-free compatibility path.
+          test "$(readlink "$prefix/previous")" = "$old_target"
+          bash "$checkout/scripts/deploy/install.sh" verify --no-restart
+          bash "$checkout/scripts/deploy/install.sh" rollback --no-restart
+          test "$(readlink "$prefix/current")" = "$old_target"
+          test "$(readlink "$prefix/previous")" = "$retained"
+          sh "$checkout/deploy.sh"
+          test "$(readlink "$prefix/current")" = "$retained"
+          test "$(readlink "$prefix/previous")" = "$old_target"
+          test "$(wc -l < "$HOME/restarts")" -eq 5
+          bash "$checkout/scripts/deploy/install.sh" verify --no-restart
+          sh "$checkout/deploy.sh" --verify
+          sh "$checkout/deploy.sh" --prune --json
+          # Explicit direct-local adoption remains distinct from the default
+          # routed alias, and ordinary convergence must preserve it.
+          original="$HOME/fixture-original-sound"
+          printf '#!/bin/sh\nexit 0\n' > "$original"
+          chmod 755 "$original"
+          ln -sfn "$original" "$HOME/.local/bin/sound"
+          GWAY_SOUND_ORIGINAL_COMMAND="$original" bash "$checkout/scripts/deploy/migrate-sound-command.sh" adopt
+          test "$(readlink "$HOME/.local/bin/sound")" = "$prefix/current/scripts/gway/sound.sh"
+          test -f "$prefix/sound-adoption.original.json"
+          sh "$checkout/deploy.sh" --verify
+          sh "$checkout/deploy.sh"
+          test "$(readlink "$HOME/.local/bin/sound")" = "$prefix/current/scripts/gway/sound.sh"
+          test -x "$original"
           test "$(wc -l < "$HOME/restarts")" -eq 5

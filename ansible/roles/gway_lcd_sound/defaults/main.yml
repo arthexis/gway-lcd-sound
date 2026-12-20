@@ -3,5 +3,6 @@ gway_lcd_sound_source: "{{ playbook_dir }}/../.."
 gway_lcd_sound_prefix: "{{ ansible_env.HOME }}/.local/share/gway-lcd-sound"
 gway_lcd_sound_bin_dir: "{{ ansible_env.HOME }}/.local/bin"
 gway_lcd_sound_unit_dir: "{{ ansible_env.HOME }}/.config/systemd/user"
+gway_lcd_sound_man_dir: "{{ ansible_env.HOME }}/.local/share/man/man1"
 # Command and probe contracts live in scripts/release_preflight.py.
 # Optional historical command-map overrides are validated, not used as configuration.
