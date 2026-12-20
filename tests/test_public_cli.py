@@ -53,14 +53,14 @@ def _installer_environment(tmp_path):
     stub = fake_bin / "systemctl"
     stub.write_text("#!/bin/sh\nexit 0\n")
     stub.chmod(0o755)
-    prefix = tmp_path / "releases"
-    bin_dir = tmp_path / "bin"
+    prefix = home / "installed"
+    bin_dir = home / "bin"
     bin_dir.mkdir()
     env = dict(os.environ, HOME=str(home),
                GWAY_LCD_SOUND_PREFIX=str(prefix),
                GWAY_LCD_SOUND_BIN_DIR=str(bin_dir),
-               GWAY_LCD_SOUND_UNIT_DIR=str(tmp_path / "systemd"),
-               GWAY_LCD_SOUND_MAN_DIR=str(tmp_path / "man"),
+               GWAY_LCD_SOUND_UNIT_DIR=str(home / "systemd"),
+               GWAY_LCD_SOUND_MAN_DIR=str(home / "man"),
                PATH=str(fake_bin) + os.pathsep + os.environ["PATH"])
     return env, prefix, bin_dir
 
@@ -80,7 +80,7 @@ def test_install_public_names_and_rollback_to_pre_alias_release(tmp_path):
         assert (bin_dir / name).readlink() == prefix / "current" / "scripts" / "gway" / shim
     _install(env, "verify")
 
-    old = prefix / "releases" / "pre-public-contract"
+    old = prefix / "releases" / ("a" * 12 if (prefix / "current").resolve().name != "a" * 12 else "b" * 12)
     shutil.copytree((prefix / "current").resolve(), old)
     (old / "scripts" / "gway" / ".transparent-public-cli-v1").unlink()
     (prefix / "previous").symlink_to(old)
@@ -97,7 +97,7 @@ def test_preexisting_public_sound_is_never_overwritten(tmp_path):
     assert (bin_dir / "lcd").is_symlink()
     _install(env, "verify")
 
-    old = prefix / "releases" / "pre-public-contract"
+    old = prefix / "releases" / ("a" * 12 if (prefix / "current").resolve().name != "a" * 12 else "b" * 12)
     shutil.copytree((prefix / "current").resolve(), old)
     (old / "scripts" / "gway" / ".transparent-public-cli-v1").unlink()
     (prefix / "previous").symlink_to(old)
