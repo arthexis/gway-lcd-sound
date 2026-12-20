@@ -39,9 +39,9 @@
       - "{{ gway_lcd_sound_unit_dir }}"
       - --canonical
       - --commands
-      - "{{ gway_lcd_sound_commands | to_json }}"
+      - "{{ (gway_lcd_sound_commands | to_json) if gway_lcd_sound_commands is defined else '' }}"
       - --public
-      - "{{ gway_lcd_sound_public_commands | to_json }}"
+      - "{{ (gway_lcd_sound_public_commands | to_json) if gway_lcd_sound_public_commands is defined else '' }}"
   register: gway_lcd_sound_preflight
   changed_when: false
 

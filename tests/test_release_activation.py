@@ -103,6 +103,34 @@ esac
         self.assertTrue(observer.is_file())
         self.assertFalse(self.layout.journal.exists())
 
+    def test_verify_is_read_only_and_reports_external_command(self):
+        external = self.bin / "sound"
+        external.symlink_to("/bin/true")
+        activation.activate(self.layout, self.old)
+        before = self.states()
+        with patch.object(pre, "probe") as probe, patch.object(activation, "restart_renderer") as restart:
+            self.assertEqual(activation.verify_installation(self.layout), self.old)
+            probe.assert_called_once_with(self.old, compatibility_verify=True)
+            restart.assert_not_called()
+            self.assertEqual(self.states(), before)
+            external.unlink()
+            with self.assertRaisesRegex(ValueError, "missing public command"):
+                activation.verify_installation(self.layout)
+            self.assertFalse(external.exists())
+            external.symlink_to("/bin/true")
+            self.assertEqual(self.states(), before)
+            activation.private_bytes(self.layout.marker, activation.MARKER_BYTES)
+            with self.assertRaisesRegex(ValueError, "Renderer restart obligation pending"):
+                activation.verify_installation(self.layout)
+            self.assertTrue(self.layout.marker.exists())
+            activation.remove_record(self.layout.marker)
+            activation.private_bytes(self.layout.journal, b"pending")
+            with self.assertRaisesRegex(ValueError, "Interrupted activation pending"):
+                activation.verify_installation(self.layout)
+            self.assertEqual(self.layout.journal.read_bytes(), b"pending")
+            self.assertEqual(self.states(), before)
+            restart.assert_not_called()
+
     def test_first_install_link_failure_compensates_all_changes(self):
         actual = activation.change_link
         def fail(layout, journal, entry, *, reverse=False):

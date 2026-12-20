@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import io
 import json
 import os
@@ -40,6 +41,12 @@ SHA = re.compile(r"[0-9a-f]{40}\Z")
 LEGACY_NAME = re.compile(r"[0-9a-f]{12,40}\Z")
 PROBES = ("lcd-lockfile-runner", "lcd-system-info-publisher", "gway-event-sound-monitor",
           "gway-app-observer", "gway-lcd-sound", "gway-lcd-route", "gway-sound-route")
+IMPORT_PROBES = ("lcd_engine.hardware.discovery", "lcd_engine.system_info.collectors",
+                 "sound_engine.events", "event_engine.app_observer",
+                 "event_engine.observer_lock", "event_engine.notification_journal")
+# Preserve the historical explicit compatibility verify checks without
+# tightening the supported candidate/rollback payload contract.
+COMPATIBILITY_VERIFY_IMPORTS = ("sound_engine.cli", "sound_music", "sound_gpio_lock")
 
 
 def absolute(path):
@@ -251,20 +258,37 @@ def verify_payload(target, files, *, allow_caches=True):
         raise ValueError("incomplete immutable release: " + ", ".join(sorted(files.keys() - seen)))
 
 
-def probe(target):
+@contextmanager
+def probe_environment():
+    """All deployment probes are local, isolated from inherited imports and caches."""
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "GWAY_LCD_SOUND_FORCE_LOCAL": "1"}
     env.pop("PYTHONPATH", None)
     with tempfile.TemporaryDirectory(prefix="lcd-sound-probe-") as cache:
         env["PYTHONPYCACHEPREFIX"] = cache
-        subprocess.run([sys.executable, "-B", "-c",
-                        "import pathlib,sys; sys.path.insert(0,str(pathlib.Path(sys.argv[1]))); "
-                        "import lcd_engine.hardware.discovery; import lcd_engine.system_info.collectors; "
-                        "import sound_engine.events; import event_engine.app_observer; "
-                        "import event_engine.observer_lock; import event_engine.notification_journal",
-                        str(target / GWAY)], env=env, check=True, capture_output=True, timeout=30)
-        for name in PROBES:
-            subprocess.run([str(target / GWAY / COMMANDS[name]), "--help"], env=env,
-                           check=True, capture_output=True, timeout=15)
+        yield env
+
+
+def probe_help(paths, env):
+    for path in paths:
+        subprocess.run([str(path), "--help"], env=env, check=True,
+                       capture_output=True, timeout=15)
+
+
+def probe(target, *, compatibility_verify=False):
+    imports = IMPORT_PROBES + (COMPATIBILITY_VERIFY_IMPORTS if compatibility_verify else ())
+    script = ("import pathlib,sys; sys.path.insert(0,str(pathlib.Path(sys.argv[1]))); "
+              + "; ".join(f"import {name}" for name in imports))
+    with probe_environment() as env:
+        subprocess.run([sys.executable, "-B", "-c", script, str(target / GWAY)],
+                       env=env, check=True, capture_output=True, timeout=30)
+        probe_help((target / GWAY / COMMANDS[name] for name in PROBES), env)
+
+
+def probe_installed(bin_dir):
+    """Exercise the stable installed links with the same help-only contract."""
+    with probe_environment() as env:
+        probe_help((bin_dir / name for name in PROBES), env)
+
 
 def prepare(source, revision, releases):
     files = archive(source, revision)

@@ -95,6 +95,14 @@ jobs:
             exit 1
           fi
           test ! -e "$HOME/override"
+          # Historical role overrides may assert the contract but cannot alter it.
+          for vars in '{"gway_lcd_sound_commands":{"sound":"sound.sh"}}' '{"gway_lcd_sound_public_commands":{"sound":"external"}}'; do
+            if ANSIBLE_ROLES_PATH="$GITHUB_WORKSPACE/ansible/roles" python3 scripts/deployment_lock.py run -- ansible-playbook ansible/playbooks/install.yml -i localhost, -c local -e "$vars"; then
+              echo "Overridden command mapping unexpectedly accepted" >&2
+              exit 1
+            fi
+            test ! -e "$HOME/.local/share/gway-lcd-sound/current"
+          done
           touch "$GITHUB_WORKSPACE/lcd-sound-ci-untracked"
           trap 'rm -f "$GITHUB_WORKSPACE/lcd-sound-ci-untracked"' EXIT
           if sh deploy.sh; then
