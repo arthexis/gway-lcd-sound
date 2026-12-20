@@ -80,9 +80,9 @@
 
     - name: Ensure staged command entry points are executable
       ansible.builtin.file:
-        path: "{{ gway_lcd_sound_staging.path }}/scripts/gway/{{ item.value }}"
+        path: "{{ gway_lcd_sound_staging.path }}/scripts/gway/{{ item }}"
         mode: "0755"
-      loop: "{{ gway_lcd_sound_commands | dict2items }}"
+      loop: "{{ gway_lcd_sound_release_executables }}"
 
     - name: Inspect optional observer unit
       ansible.builtin.stat:
@@ -130,18 +130,60 @@
         path: "{{ gway_lcd_sound_staging.path }}"
         state: absent
 
-- name: Verify candidate commands exist
+- name: Verify candidate commands and local playback/display dependencies
   ansible.builtin.stat:
-    path: "{{ gway_lcd_sound_release }}/scripts/gway/{{ item.value }}"
-  loop: "{{ gway_lcd_sound_commands | dict2items }}"
+    path: "{{ gway_lcd_sound_release }}/scripts/gway/{{ item }}"
+    get_checksum: false
+  loop: "{{ gway_lcd_sound_release_executables }}"
   register: gway_lcd_sound_command_files
 
-- name: Require every candidate command
+- name: Require every candidate command to be executable
   ansible.builtin.assert:
     that:
       - item.stat.isreg | default(false)
-    fail_msg: "Missing candidate command: {{ item.item.key }}"
+      - item.stat.executable | default(false)
+    fail_msg: "Missing or non-executable candidate command: {{ item.item }}"
   loop: "{{ gway_lcd_sound_command_files.results }}"
+
+- name: Inspect public command ownership marker
+  ansible.builtin.stat:
+    path: "{{ gway_lcd_sound_release }}/scripts/gway/.transparent-public-cli-v1"
+  register: gway_lcd_sound_public_marker
+
+- name: Require the release public command contract
+  ansible.builtin.assert:
+    that:
+      - gway_lcd_sound_public_marker.stat.isreg | default(false)
+    fail_msg: Candidate release is missing its public LCD Sound command ownership marker.
+
+- name: Inspect existing public command paths without following symlinks
+  ansible.builtin.stat:
+    path: "{{ gway_lcd_sound_bin_dir }}/{{ item.key }}"
+    follow: false
+    get_checksum: false
+  loop: "{{ gway_lcd_sound_public_commands | dict2items }}"
+  register: gway_lcd_sound_public_paths
+
+- name: Inspect external public commands without changing them
+  ansible.builtin.stat:
+    path: "{{ gway_lcd_sound_bin_dir }}/{{ item.item.key }}"
+    follow: true
+    get_checksum: false
+  loop: "{{ gway_lcd_sound_public_paths.results }}"
+  register: gway_lcd_sound_external_public
+  when:
+    - item.stat.exists | default(false)
+    - not ((item.stat.islnk | default(false)) and (item.stat.lnk_target | default('')) == (gway_lcd_sound_current ~ '/scripts/gway/' ~ item.item.value))
+
+- name: Preserve external executable commands or reject invalid conflicts before cutover
+  ansible.builtin.assert:
+    that:
+      - item.stat.isreg | default(false)
+      - item.stat.executable | default(false)
+    success_msg: "Preserving external public command: {{ item.item.item.key }}"
+    fail_msg: "External public command is not executable; resolve conflict without overwriting it: {{ item.item.item.key }}"
+  loop: "{{ gway_lcd_sound_external_public.results }}"
+  when: not (item.skipped | default(false))
 
 - name: Inspect current release link
   ansible.builtin.stat:
@@ -230,6 +272,31 @@
     force: true
   loop: "{{ gway_lcd_sound_commands | dict2items }}"
 
+- name: Expose absent public LCD and sound commands without replacing external commands
+  ansible.builtin.file:
+    src: "{{ gway_lcd_sound_current }}/scripts/gway/{{ item.item.value }}"
+    dest: "{{ gway_lcd_sound_bin_dir }}/{{ item.item.key }}"
+    state: link
+    force: false
+  loop: "{{ gway_lcd_sound_public_paths.results }}"
+  when: not (item.stat.exists | default(false))
+
+- name: Verify installed public commands are executable
+  ansible.builtin.stat:
+    path: "{{ gway_lcd_sound_bin_dir }}/{{ item.key }}"
+    follow: true
+    get_checksum: false
+  loop: "{{ gway_lcd_sound_public_commands | dict2items }}"
+  register: gway_lcd_sound_public_installed
+
+- name: Require usable public command paths
+  ansible.builtin.assert:
+    that:
+      - item.stat.isreg | default(false)
+      - item.stat.executable | default(false)
+    fail_msg: "Missing or non-executable public command: {{ item.item.key }}"
+  loop: "{{ gway_lcd_sound_public_installed.results }}"
+
 - name: Install observer user unit without starting it
   ansible.builtin.file:
     src: "{{ gway_lcd_sound_current }}/scripts/deploy/systemd/user/gway-app-observer.service"
@@ -246,6 +313,11 @@
     - lcd-system-info-publisher
     - gway-event-sound-monitor
     - gway-app-observer
+    - gway-lcd-sound
+    - gway-lcd-route
+    - gway-sound-route
+  environment:
+    GWAY_LCD_SOUND_FORCE_LOCAL: "1"
   changed_when: false
 
 - name: Verify active release target
