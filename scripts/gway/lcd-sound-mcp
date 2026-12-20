@@ -1,4 +1,6 @@
 #!/bin/sh
 set -eu
+# An immutable MCP payload must not acquire runtime Python bytecode.
+export PYTHONDONTWRITEBYTECODE=1
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 exec python3 "$HERE/lcd_sound_mcp.py"

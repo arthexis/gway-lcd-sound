@@ -1,6 +1,7 @@
 """Offline preflight and immutable release behavior using real Git repositories."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -68,8 +69,17 @@ class PreflightTests(unittest.TestCase):
                      "sound_engine/events.py", "event_engine/app_observer.py",
                      "event_engine/observer_lock.py", "event_engine/notification_journal.py"):
             self.write(pre.GWAY + name, "# fixture\n")
-        self.write(pre.GWAY + "lcd-sound-mcp", "#!/bin/sh\nexit 0\n", 0o755)
-        self.write(pre.GWAY + "lcd_sound_mcp.py", "# provider fixture\n")
+        self.write(pre.GWAY + "lcd-sound-mcp",
+                   (SCRIPT.parent.parent / pre.GWAY / "lcd-sound-mcp").read_text(), 0o644)
+        self.write(pre.GWAY + "provider_fixture.py", "VALUE = 1\n")
+        self.write(pre.GWAY + "lcd_sound_mcp.py", """import json, sys
+from provider_fixture import VALUE
+for line in sys.stdin:
+    request = json.loads(line)
+    assert request["method"] == "tools/list"
+    tools = [{"name": name, "annotations": {"readOnlyHint": False}} for name in ("lcd", "sound")]
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": {"tools": tools}}))
+""")
         self.write(pre.MARKER, "marker")
         self.write(pre.OBSERVER, "ExecStart=observer --notification-mode shadow\n")
         self.write(pre.MANPAGE, "man page")
@@ -163,6 +173,123 @@ class PreflightTests(unittest.TestCase):
              if p.is_file() and not p.relative_to(provider).as_posix().startswith(pre.GWAY)],
             [".mcp-release-digest"],
         )
+
+    def mcp_release(self, revision=None):
+        revision = revision or self.revision
+        releases = self.prefix / "mcp-releases"
+        self.assertTrue(pre.prepare_mcp(self.source, releases, revision))
+        return releases, releases / revision
+
+    def test_mcp_preserves_legacy_digest_and_modes(self):
+        self.write(pre.GWAY + "a.py", "# top")
+        self.write(pre.GWAY + "a/value.py", "# nested")
+        revision = self.commit("digest ordering")
+        releases, target = self.mcp_release(revision)
+        expected = hashlib.sha256()
+        for path in sorted((target / pre.GWAY).rglob("*")):
+            if path.is_file():
+                data = path.read_bytes()
+                expected.update(path.relative_to(target).as_posix().encode() + bytes([0])
+                                + len(data).to_bytes(8, "big") + data)
+        marker = target / pre.MCP_MARKER
+        self.assertEqual(marker.read_text().strip(), expected.hexdigest())
+        self.assertEqual((target / pre.GWAY / "lcd-sound-mcp").stat().st_mode & 0o777, 0o755)
+        marker.chmod(0o600)  # prior restrictive umask remains readable, not rewritten
+        self.assertFalse(pre.prepare_mcp(self.source, releases, revision))
+        self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(target.name, revision)
+
+    def test_mcp_same_sha_refuses_rehashed_tamper_and_mode_drift(self):
+        releases, target = self.mcp_release()
+        provider = target / pre.GWAY / "provider_fixture.py"
+        original = provider.read_bytes()
+        provider.write_text("VALUE = 2")
+        # Forge a self-consistent receipt like the previous installer would accept.
+        forged = pre.archive(self.source, self.revision, mcp=True)
+        forged[pre.GWAY + "provider_fixture.py"] = (provider.read_bytes(), 0o644)
+        marker = target / pre.MCP_MARKER
+        marker.write_text(pre.mcp_digest(forged) + "\n")
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            pre.prepare_mcp(self.source, releases, self.revision)
+        self.assertEqual(provider.read_text(), "VALUE = 2")
+        provider.write_bytes(original)
+        expected = pre.archive(self.source, self.revision, mcp=True)
+        marker.write_text(pre.mcp_digest(expected) + "\n")
+        (target / pre.GWAY / "gway-lcd-sound").chmod(0o644)
+        with self.assertRaisesRegex(ValueError, "mode mismatch"):
+            pre.prepare_mcp(self.source, releases, self.revision)
+
+    def test_mcp_stage_failure_and_wrong_revision_do_not_publish(self):
+        releases = self.prefix / "mcp-releases"
+        with self.assertRaisesRegex(ValueError, "invalid_full_sha"):
+            pre.prepare_mcp(self.source, releases, self.revision[:12])
+        self.assertFalse(releases.exists())
+        self.write(pre.GWAY + "lcd_sound_mcp.py", "raise RuntimeError('bad provider')\n")
+        revision = self.commit("broken provider")
+        with self.assertRaisesRegex(ValueError, "checkout changed"):
+            pre.prepare_mcp(self.source, releases, self.revision)
+        with self.assertRaises(subprocess.CalledProcessError):
+            pre.prepare_mcp(self.source, releases, revision)
+        self.assertFalse((releases / revision).exists())
+        self.assertFalse(list(releases.glob(".staging.*")))
+        self.assertFalse((self.prefix / "current").exists())
+
+    def test_mcp_probe_cannot_publish_a_mutated_candidate(self):
+        path = self.source / pre.GWAY / "lcd_sound_mcp.py"
+        path.write_text("from pathlib import Path\nPath(__file__).with_name('unexpected').write_text('mutation')\n"
+                        + path.read_text())
+        revision = self.commit("provider metadata probe mutates its payload")
+        releases = self.prefix / "mcp-releases"
+        with self.assertRaisesRegex(ValueError, "unexpected release file"):
+            pre.prepare_mcp(self.source, releases, revision)
+        self.assertFalse((releases / revision).exists())
+        self.assertFalse(list(releases.glob(".staging.*")))
+
+    def test_mcp_refuses_dirty_checkout_and_unselected_unsafe_entry(self):
+        releases = self.prefix / "mcp-releases"
+        (self.source / "untracked").write_text("dirty")
+        with self.assertRaisesRegex(ValueError, "dirty checkout"):
+            pre.prepare_mcp(self.source, releases, self.revision)
+        (self.source / "untracked").unlink()
+        (self.source / "unselected-link").symlink_to("/bin/true")
+        revision = self.commit("unselected unsafe archive entry")
+        with self.assertRaisesRegex(ValueError, "unsafe archive entry"):
+            pre.prepare_mcp(self.source, releases, revision)
+        self.assertFalse(releases.exists())
+
+    def test_mcp_launcher_does_not_mutate_provider_release(self):
+        releases, target = self.mcp_release()
+        env = {**os.environ}
+        env.pop("PYTHONDONTWRITEBYTECODE", None)
+        env.pop("PYTHONPYCACHEPREFIX", None)
+        result = subprocess.run([str(target / pre.GWAY / "lcd-sound-mcp")],
+                                input='{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n',
+                                env=env, text=True, capture_output=True, check=True)
+        self.assertEqual(len(json.loads(result.stdout)["result"]["tools"]), 2)
+        self.assertFalse(list(target.rglob("__pycache__")))
+        self.assertFalse(pre.prepare_mcp(self.source, releases, self.revision))
+
+    def test_mcp_publication_rejects_extra_files_and_never_executes_payload(self):
+        releases, target = self.mcp_release()
+        with patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]):
+            with patch.object(pre, "probe_mcp", side_effect=AssertionError("root must not probe")):
+                self.assertEqual(pre.publication_release(releases, self.revision), self.home)
+                extra = target / "unexpected.conf"
+                extra.write_text("must not escape the digest contract")
+                with self.assertRaisesRegex(ValueError, "unexpected MCP release file"):
+                    pre.publication_release(releases, self.revision)
+                self.assertTrue(extra.exists())
+                extra.unlink()
+                link = target / pre.GWAY / "unsafe-link"
+                link.symlink_to("/bin/true")
+                with self.assertRaisesRegex(ValueError, "unsafe MCP release file"):
+                    pre.publication_release(releases, self.revision)
+                self.assertTrue(link.is_symlink())
+                link.unlink()
+                link.symlink_to(self.source, target_is_directory=True)
+                with self.assertRaisesRegex(ValueError, "unsafe MCP release directory"):
+                    pre.publication_release(releases, self.revision)
+                self.assertTrue(link.is_symlink())
 
     def test_candidate_and_explicit_compatibility_import_contract(self):
         target = self.source

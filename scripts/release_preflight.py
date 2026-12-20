@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+import hashlib
 import io
 import json
 import os
 from pathlib import Path
 import re
-import runpy
 import stat
 import subprocess
 import sys
@@ -39,6 +39,12 @@ MANPAGE = "docs/man/man1/gway-lcd-sound.1"
 # The release owns these two non-payload assets, not the optional host profiles.
 LOCAL_RELEASE_ASSETS = (OBSERVER, MANPAGE)
 RENDERER_UNIT = "lcd-lockfile.service"
+MCP_MARKER = ".mcp-release-digest"
+MCP_REQUIRED = {GWAY + name for name in (
+    "lcd-sound-mcp", "lcd_sound_mcp.py", "gway-lcd-sound", "lcd_control.py", "sound.sh"
+)}
+# Preserve the historical MCP archive file modes and these forced executables.
+MCP_EXECUTABLES = {GWAY + "lcd-sound-mcp", GWAY + "gway-lcd-sound"}
 REFERENCE_TEMPLATES = {
     "config/systemd/gway/actions-runner/20-gway-sound.conf": "system-runner-drop-in",
     "config/systemd/gway/event-sound/gway-event-sound-hotplug@.service": "system-hotplug-unit",
@@ -186,8 +192,13 @@ def checkout(source, *, clean=True):
     return revision
 
 
-def archive(source, revision):
-    """Materialize only tracked payloads; never copy worktree files or bytecode."""
+def archive(source, revision, *, mcp=False):
+    """Select exact committed regular artifacts for the local or MCP profile.
+
+    Both profiles share checkout verification, archive safety and bytecode
+    refusal. MCP additionally retains its historical refusal of unsafe entries
+    anywhere in the archive and its narrower payload/mode contract.
+    """
     if checkout(source) != revision:
         raise ValueError("checkout changed after preflight")
     tar = subprocess.check_output(["git", "-C", str(source), "archive", "--format=tar", revision])
@@ -195,23 +206,27 @@ def archive(source, revision):
     with tarfile.open(fileobj=io.BytesIO(tar), mode="r:") as bundle:
         for member in bundle:
             name = member.name
-            if not local_release_member(name):
+            selected = name.startswith(GWAY) if mcp else local_release_member(name)
+            if not selected and not mcp:
                 continue
             parts = Path(name).parts
-            if name.startswith("/") or ".." in parts:
-                raise ValueError(f"unsafe archive path: {name}")
-            if member.isdir():
+            if name.startswith("/") or ".." in parts or not (member.isdir() or member.isfile()):
+                raise ValueError(f"unsafe archive entry: {name}")
+            if not selected or member.isdir():
                 continue
-            if not member.isfile() or name in files:
+            if name in files:
                 raise ValueError(f"unsafe archive entry: {name}")
             if "__pycache__" in parts or name.endswith((".pyc", ".pyo", ".pyd")):
                 raise ValueError(f"committed bytecode is not a release artifact: {name}")
-            mode = 0o755 if name in EXECUTABLES or member.mode & 0o111 else 0o644
+            if mcp:
+                mode = 0o755 if name in MCP_EXECUTABLES else member.mode & 0o755
+            else:
+                mode = 0o755 if name in EXECUTABLES or member.mode & 0o111 else 0o644
             files[name] = (bundle.extractfile(member).read(), mode)
-    absent = EXECUTABLES | {MARKER, MANPAGE}
-    if not absent.issubset(files):
-        raise ValueError("missing required committed release files: " + ", ".join(sorted(absent - files.keys())))
-    if OBSERVER in files and b"--notification-mode shadow" not in files[OBSERVER][0]:
+    required = MCP_REQUIRED if mcp else EXECUTABLES | {MARKER, MANPAGE}
+    if not required.issubset(files):
+        raise ValueError("missing required committed release files: " + ", ".join(sorted(required - files.keys())))
+    if not mcp and OBSERVER in files and b"--notification-mode shadow" not in files[OBSERVER][0]:
         raise ValueError("observer unit must remain shadow-only")
     return files
 
@@ -372,7 +387,7 @@ def report_failure(context, exc):
     return 2
 
 
-def verify_payload(target, files, *, allow_caches=True):
+def verify_payload(target, files, *, allow_caches=True, private_metadata=()):
     """Require the exact committed regular payload, allowing only legacy pycache."""
     owner = os.geteuid()
     owner_dir(target, owner)
@@ -400,7 +415,13 @@ def verify_payload(target, files, *, allow_caches=True):
                     continue
                 raise ValueError(f"unexpected release file: {rel}")
             data, mode = files[rel]
-            if path.read_bytes() != data or stat.S_IMODE(entry.st_mode) != mode:
+            actual_mode = stat.S_IMODE(entry.st_mode)
+            # Historical MCP digest markers inherited the owner's umask;
+            # never relax executable payload modes or allow writable-by-others metadata.
+            mode_ok = actual_mode == mode or (
+                rel in private_metadata and actual_mode in (0o400, 0o440, 0o444, 0o600, 0o640, 0o644)
+            )
+            if path.read_bytes() != data or not mode_ok:
                 raise ValueError(f"immutable release content or executable mode mismatch: {rel}")
             seen.add(rel)
     if seen != files.keys():
@@ -439,14 +460,18 @@ def probe_installed(bin_dir):
         probe_help((bin_dir / name for name in PROBES), env)
 
 
-def prepare(source, revision, releases):
-    files = archive(source, revision)
-    target = local_target(releases, revision)
+def stage_payload(target, files, *, allow_existing_caches=False, probe_candidate=None,
+                  private_metadata=()):
+    """One immutable materialization transaction, with profile-specific validation."""
     releases = target.parent
     owner_path(Path.home(), releases)
     if info(target) is not None:
-        verify_payload(target, files)
-        probe(target)
+        verify_payload(target, files, allow_caches=allow_existing_caches,
+                       private_metadata=private_metadata)
+        if probe_candidate:
+            probe_candidate(target)
+            verify_payload(target, files, allow_caches=allow_existing_caches,
+                           private_metadata=private_metadata)
         return False
     releases.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".staging.", dir=releases) as temp:
@@ -456,13 +481,141 @@ def prepare(source, revision, releases):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
             path.chmod(mode)
-        verify_payload(staged, files, allow_caches=False)
-        probe(staged)
-        verify_payload(staged, files, allow_caches=False)
+        verify_payload(staged, files, allow_caches=False, private_metadata=private_metadata)
+        if probe_candidate:
+            probe_candidate(staged)
+            verify_payload(staged, files, allow_caches=False, private_metadata=private_metadata)
         if info(target) is not None:
             raise ValueError("release destination appeared during preparation")
         os.rename(staged, target)
     return True
+
+
+def prepare(source, revision, releases):
+    files = archive(source, revision)
+    return stage_payload(local_target(releases, revision), files,
+                         allow_existing_caches=True, probe_candidate=probe)
+
+
+def mcp_digest(files):
+    """Historical MCP content digest: path order, bytes, length; no mode fields."""
+    digest = hashlib.sha256()
+    for name in sorted(files, key=Path):
+        if name.startswith(GWAY):
+            data, _ = files[name]
+            digest.update(name.encode() + b"\0" + len(data).to_bytes(8, "big") + data)
+    return digest.hexdigest()
+
+
+def probe_mcp(target):
+    """Probe only the provider's metadata protocol as the non-root staging owner."""
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    with probe_environment() as env:
+        result = subprocess.run([str(target / GWAY / "lcd-sound-mcp")],
+                                input=json.dumps(request) + "\n", text=True,
+                                env=env, capture_output=True, check=True, timeout=15)
+    reply = json.loads(result.stdout)
+    # Do not send tools/call, contact a gateway, or touch hardware.
+    response = reply.get("result") if isinstance(reply, dict) else None
+    tools = response.get("tools") if isinstance(response, dict) else None
+    if (not isinstance(reply, dict) or reply.get("jsonrpc") != "2.0" or reply.get("id") != 1
+            or not isinstance(tools, list) or len(tools) != 2
+            or not all(isinstance(tool, dict) and isinstance(tool.get("annotations"), dict)
+                       and tool["annotations"].get("readOnlyHint") is False for tool in tools)
+            or sorted(tool.get("name", "") for tool in tools if isinstance(tool.get("name"), str))
+               != ["lcd", "sound"]):
+        raise ValueError("invalid MCP provider tools/list contract")
+
+
+def prepare_mcp(source, releases, revision):
+    """Stage a full-SHA provider release; re-use requires exact commit evidence."""
+    home = Path.home()
+    releases = absolute(releases)
+    if releases != canonical_paths(home)[0] / "mcp-releases":
+        raise ValueError("MCP releases must use the canonical owner directory")
+    if not SHA.fullmatch(revision):
+        raise ValueError("invalid_full_sha")
+    files = archive(source, revision, mcp=True)
+    files[MCP_MARKER] = ((mcp_digest(files) + "\n").encode(), 0o644)
+    return stage_payload(releases / revision, files, probe_candidate=probe_mcp,
+                         private_metadata=(MCP_MARKER,))
+
+
+@contextmanager
+def open_publication_tree(target, home, owner):
+    """Anchor root reads to checked directory descriptors without following links."""
+    owner_path(home, target, owner)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open("/", flags)
+    try:
+        directory = Path("/")
+        for part in target.parts[1:]:
+            next_fd = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+            directory /= part
+            entry = os.fstat(fd)
+            ancestor = directory != home and directory in home.parents
+            sticky = ancestor and entry.st_uid == 0 and entry.st_mode & stat.S_ISVTX
+            if (entry.st_uid not in ((owner, 0) if ancestor else (owner,))
+                    or (entry.st_mode & 0o022 and not sticky)):
+                raise ValueError(f"unsafe MCP release directory: {directory}")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def verify_mcp_digest(target, home, owner):
+    """Publication integrity check only: do not execute an owner checkout or payload."""
+    files = {}
+
+    def fail_walk(error):
+        raise error
+
+    with open_publication_tree(target, home, owner) as tree:
+        for directory, subdirs, names, fd in os.fwalk(
+            ".", dir_fd=tree, follow_symlinks=False, onerror=fail_walk
+        ):
+            relative = Path(directory)
+            opened_dir = os.fstat(fd)
+            if opened_dir.st_uid != owner or opened_dir.st_mode & 0o022:
+                raise ValueError(f"unsafe MCP release directory: {directory}")
+            for child in subdirs:
+                name = (relative / child).as_posix()
+                entry = os.stat(child, dir_fd=fd, follow_symlinks=False)
+                if (not stat.S_ISDIR(entry.st_mode) or entry.st_uid != owner
+                        or entry.st_mode & 0o022):
+                    raise ValueError(f"unsafe MCP release directory: {name}")
+                if name not in ("scripts", "scripts/gway") and not name.startswith(GWAY):
+                    raise ValueError(f"unexpected MCP release directory: {name}")
+                if "__pycache__" in Path(name).parts:
+                    raise ValueError(f"unexpected MCP release directory: {name}")
+            for child in names:
+                name = (relative / child).as_posix()
+                entry = os.stat(child, dir_fd=fd, follow_symlinks=False)
+                if (not stat.S_ISREG(entry.st_mode) or entry.st_uid != owner
+                        or entry.st_nlink != 1 or entry.st_mode & 0o022):
+                    raise ValueError(f"unsafe MCP release file: {name}")
+                if name != MCP_MARKER and not name.startswith(GWAY):
+                    raise ValueError(f"unexpected MCP release file: {name}")
+                if name.endswith((".pyc", ".pyo", ".pyd")):
+                    raise ValueError(f"unexpected MCP release file: {name}")
+                flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                with os.fdopen(os.open(child, flags, dir_fd=fd), "rb") as stream:
+                    opened = os.fstat(stream.fileno())
+                    if (not stat.S_ISREG(opened.st_mode) or opened.st_uid != owner
+                            or opened.st_nlink != 1 or opened.st_mode & 0o022
+                            or (opened.st_dev, opened.st_ino) != (entry.st_dev, entry.st_ino)):
+                        raise ValueError(f"MCP release file changed during validation: {name}")
+                    files[name] = (stream.read(), stat.S_IMODE(opened.st_mode))
+
+    if not MCP_REQUIRED.issubset(files):
+        raise ValueError("missing MCP required release files")
+    if any(not files[name][1] & stat.S_IXUSR for name in MCP_EXECUTABLES):
+        raise ValueError("MCP provider or dispatcher is not executable")
+    marker = files.get(MCP_MARKER)
+    if marker is None or marker[0].strip() != mcp_digest(files).encode():
+        raise ValueError("MCP release digest mismatch")
 
 
 def publication_release(releases, revision):
@@ -476,22 +629,7 @@ def publication_release(releases, revision):
     owner_path(home, target, owner)
     if info(target) is None:
         raise ValueError("publication release does not exist")
-    # Refuse symlinks and unowned paths before reading the existing digest.
-    for directory, subdirs, names in os.walk(target, followlinks=False):
-        directory = Path(directory)
-        for name in subdirs:
-            owner_dir(directory / name, owner)
-        for name in names:
-            candidate = directory / name
-            entry = candidate.lstat()
-            if (not stat.S_ISREG(entry.st_mode) or entry.st_uid != owner
-                    or entry.st_nlink != 1 or entry.st_mode & 0o022):
-                raise ValueError(f"unsafe MCP release content: {candidate}")
-    mcp = runpy.run_path(str(Path(__file__).parent / "deploy/install-mcp-release.py"))
-    mcp["check"](target)
-    marker = target / ".mcp-release-digest"
-    if not marker.is_file() or marker.read_text().strip() != mcp["digest"](target):
-        raise ValueError("MCP release digest mismatch")
+    verify_mcp_digest(target, home, owner)
     return home
 
 
