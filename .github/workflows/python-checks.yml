@@ -19,5 +19,11 @@ jobs:
         env:
           PYTHONPATH: scripts/gway
         run: python -m pytest -q tests/
+      - name: Verify discovery tests on Raspberry Pi OS pytest
+        env:
+          PYTHONPATH: scripts/gway
+        run: |
+          python -m pip install 'pytest==7.2.1'
+          python -m pytest -q tests/test_eth0_node_discovery.py
       - name: Validate installer shell syntax
         run: bash -n scripts/deploy/install.sh
