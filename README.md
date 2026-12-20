@@ -135,7 +135,12 @@ operation: no new release format, candidate policy, or deletion on install.
 Invalid deploy options are rejected with exit 2 even without Ansible; ordinary
 install still requires Ansible. Lock contention retains exit 3.
 
-MCP staging retains its separate, narrower provider artifact requirements.
+MCP staging uses the same committed archive and atomic materialization helper,
+but retains its full-SHA identity, narrower provider artifacts, historical digest
+and explicit publication boundary. Exact-commit comparison rejects same-SHA
+content or mode drift even when the digest was recomputed; the owner-only staging
+probe lists metadata, never invokes an LCD/sound tool. See
+[broker deployment and SHA migration decision](docs/broker-deployment.md).
 No default installation grants privileges, installs system-wide sound/LCD aliases
 or applies optional systemd/udev templates. See the [deployment ownership contract](docs/deployment-ownership.md) for the tracked inventory, external consumers and retention boundary. Run `python3 scripts/release_preflight.py ownership` to print the source policy without inspecting or changing the host.
 
