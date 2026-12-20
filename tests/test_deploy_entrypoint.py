@@ -57,7 +57,7 @@ class DeployEntrypointTests(unittest.TestCase):
         self.assertIn("ansible-playbook is required", result.stderr)
         self.assertFalse(self.log.exists())
 
-    def test_install_delegates_to_one_role_and_preserves_arguments(self):
+    def test_install_delegates_to_one_role_and_preserves_verbosity(self):
         (self.fakebin / "python3").symlink_to(sys.executable)
         self.fake("ansible-playbook",
                   """printf '%s\\n' "$ANSIBLE_ROLES_PATH" "$@" > "$LOG" """)
@@ -68,13 +68,31 @@ class DeployEntrypointTests(unittest.TestCase):
             str(ROOT / "ansible/playbooks/install.yml"),
             "-i", "localhost,", "-c", "local",
         ])
-        result = self.deploy("-e", "example=value with spaces")
+        result = self.deploy("-vv")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.log.read_text().splitlines(), [
             str(ROOT / "ansible/roles"),
             str(ROOT / "ansible/playbooks/install.yml"),
-            "-i", "localhost,", "-c", "local", "-e", "example=value with spaces",
+            "-i", "localhost,", "-c", "local", "-vv",
         ])
+
+    def test_reject_unsafe_options_without_ansible_or_lock(self):
+        self.fake("ansible-playbook", 'echo unexpected > "$LOG"')
+        for args in (("--check",), ("-e", "gway_lcd_sound_prefix=/tmp/elsewhere"),
+                     ("-i", "other,"), ("-c", "ssh"), ("--start-at-task", "Activate"),
+                     ("--tags", "all"), ("--syntax-check", "--diff")):
+            with self.subTest(args=args):
+                self.assertEqual(self.deploy(*args).returncode, 2)
+                self.assertFalse(self.log.exists())
+                self.assertFalse((self.home / ".local/state").exists())
+
+    def test_informational_modes_do_not_acquire_lock(self):
+        self.fake("ansible-playbook", """printf '%s\\n' "$@" > "$LOG" """)
+        for mode in ("--syntax-check", "--list-tasks", "--version", "--help"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.deploy(mode).returncode, 0)
+                self.assertEqual(self.log.read_text().splitlines()[-1], mode)
+                self.assertFalse((self.home / ".local/state").exists())
 
 
 if __name__ == "__main__":

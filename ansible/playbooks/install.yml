@@ -1,6 +1,7 @@
 ---
 - name: Install GWAY LCD Sound locally
-  hosts: all
+  hosts: localhost
+  connection: local
   gather_facts: true
   roles:
     - gway_lcd_sound

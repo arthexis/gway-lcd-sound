@@ -1,0 +1,468 @@
+#!/usr/bin/env python3
+"""Read-only deployment preflight and committed local release preparation."""
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+COMMANDS = {
+    "lcd-lockfile-runner": "lcd_lockfile_runner.py",
+    "lcd-system-info-publisher": "lcd_system_info_publisher.py",
+    "lcd-actions-runner-status": "lcd-actions-runner-status",
+    "gway-event-sound-monitor": "gway_event_sound_monitor.py",
+    "codex-sound-hook": "codex-sound-hook",
+    "github-actions-sound-hook": "github-actions-sound-hook",
+    "github-actions-job-started": "github-actions-job-started",
+    "github-actions-job-completed": "github-actions-job-completed",
+    "gway-app-observer": "gway_app_observer.py",
+    "gway-lcd-sound": "gway-lcd-sound",
+    "gway-lcd-route": "gway-lcd-route",
+    "gway-sound-route": "gway-sound-route",
+}
+PUBLIC = {"lcd": "gway-lcd-route", "sound": "gway-sound-route"}
+GWAY = "scripts/gway/"
+EXECUTABLES = {GWAY + name for name in (*COMMANDS.values(), "sound.sh", "lcd_control.py")}
+MARKER = GWAY + ".transparent-public-cli-v1"
+OBSERVER = "scripts/deploy/systemd/user/gway-app-observer.service"
+MANPAGE = "docs/man/man1/gway-lcd-sound.1"
+SHA = re.compile(r"[0-9a-f]{40}\Z")
+# Read historical rollback pointers, including the old timestamp fallback.
+LEGACY_NAME = re.compile(r"[0-9a-f]{12,40}\Z")
+PROBES = ("lcd-lockfile-runner", "lcd-system-info-publisher", "gway-event-sound-monitor",
+          "gway-app-observer", "gway-lcd-sound", "gway-lcd-route", "gway-sound-route")
+
+
+def absolute(path):
+    path = Path(path)
+    if not path.is_absolute() or ".." in path.parts or path == Path("/"):
+        raise ValueError(f"unsafe absolute path: {path}")
+    return path
+
+
+def info(path):
+    try:
+        return path.lstat()
+    except FileNotFoundError:
+        return None
+
+
+def owner_dir(path, owner, *, ancestor=False):
+    entry = info(path)
+    if entry is None:
+        return
+    sticky = ancestor and entry.st_uid == 0 and entry.st_mode & stat.S_ISVTX
+    allowed = (owner, 0) if ancestor else (owner,)
+    if (not stat.S_ISDIR(entry.st_mode) or entry.st_uid not in allowed
+            or (entry.st_mode & 0o022 and not sticky)):
+        raise ValueError(f"unsafe owner directory: {path}")
+
+
+def owner_path(home, path, owner=None):
+    """No symlinks or unsafe existing ancestors; missing owner dirs are allowed."""
+    home, path = absolute(home), absolute(path)
+    if not path.is_relative_to(home):
+        raise ValueError(f"deployment destination outside owner home: {path}")
+    if owner is None:
+        owner = os.geteuid()
+    if not owner or info(home) is None:
+        raise ValueError("deployment requires a real non-root owner home")
+    for parent in reversed(home.parents):
+        owner_dir(parent, owner, ancestor=True)
+    owner_dir(home, owner)
+    for part in path.relative_to(home).parts:
+        home /= part
+        owner_dir(home, owner)
+
+
+def checkout(source, *, clean=True):
+    source = absolute(source)
+    if source.resolve(strict=True) != source or not source.is_dir():
+        raise ValueError(f"source is not a real checkout directory: {source}")
+    owner = os.geteuid()
+    for parent in reversed(source.parents):
+        owner_dir(parent, owner, ancestor=True)
+    entry = source.lstat()
+    if entry.st_uid not in (0, owner) or entry.st_mode & 0o022:
+        raise ValueError("unsafe checkout ownership or permissions")
+    git = ["git", "-C", str(source)]
+    top = subprocess.check_output(git + ["rev-parse", "--show-toplevel"], text=True).strip()
+    if Path(top) != source:
+        raise ValueError("source must be the checkout root")
+    revision = subprocess.check_output(git + ["rev-parse", "--verify", "HEAD^{commit}"], text=True).strip()
+    if not SHA.fullmatch(revision):
+        raise ValueError("expected a full Git commit")
+    short = revision[:12]
+    if subprocess.check_output(git + ["rev-parse", "--verify", short + "^{commit}"], text=True).strip() != revision:
+        raise ValueError("ambiguous 12-character release identity")
+    if clean and subprocess.check_output(git + ["status", "--porcelain", "--untracked-files=all"], text=True).strip():
+        raise ValueError("dirty checkout; commit or remove changes before deployment")
+    return revision
+
+
+def archive(source, revision):
+    """Materialize only tracked payloads; never copy worktree files or bytecode."""
+    if checkout(source) != revision:
+        raise ValueError("checkout changed after preflight")
+    tar = subprocess.check_output(["git", "-C", str(source), "archive", "--format=tar", revision])
+    files = {}
+    with tarfile.open(fileobj=io.BytesIO(tar), mode="r:") as bundle:
+        for member in bundle:
+            name = member.name
+            if not (name.startswith(GWAY) or name in (OBSERVER, MANPAGE)):
+                continue
+            parts = Path(name).parts
+            if name.startswith("/") or ".." in parts:
+                raise ValueError(f"unsafe archive path: {name}")
+            if member.isdir():
+                continue
+            if not member.isfile() or name in files:
+                raise ValueError(f"unsafe archive entry: {name}")
+            if "__pycache__" in parts or name.endswith((".pyc", ".pyo", ".pyd")):
+                raise ValueError(f"committed bytecode is not a release artifact: {name}")
+            mode = 0o755 if name in EXECUTABLES or member.mode & 0o111 else 0o644
+            files[name] = (bundle.extractfile(member).read(), mode)
+    absent = EXECUTABLES | {MARKER, MANPAGE}
+    if not absent.issubset(files):
+        raise ValueError("missing required committed release files: " + ", ".join(sorted(absent - files.keys())))
+    if OBSERVER in files and b"--notification-mode shadow" not in files[OBSERVER][0]:
+        raise ValueError("observer unit must remain shadow-only")
+    return files
+
+
+def pointer(releases, name):
+    path = releases.parent / name
+    entry = info(path)
+    if entry is None:
+        return None
+    if not stat.S_ISLNK(entry.st_mode) or entry.st_uid != os.geteuid():
+        raise ValueError(f"unsafe {name} pointer: {path}")
+    raw = Path(os.readlink(path))
+    target = Path(os.path.normpath(raw if raw.is_absolute() else path.parent / raw))
+    if target.parent != releases or not LEGACY_NAME.fullmatch(target.name):
+        raise ValueError(f"{name} must point to a release owned by this installation")
+    if info(target) is None:
+        raise ValueError(f"dangling {name} pointer")
+    owner_dir(target, os.geteuid())
+    return target
+
+
+def reserved_link(path):
+    entry = info(path)
+    if entry is not None and (not stat.S_ISLNK(entry.st_mode) or entry.st_uid != os.geteuid()):
+        raise ValueError(f"unmanaged file at reserved deployment path: {path}")
+
+
+def public_command(path, expected):
+    entry = info(path)
+    if entry is None:
+        return
+    if stat.S_ISLNK(entry.st_mode) and os.readlink(path) == str(expected):
+        if entry.st_uid != os.geteuid():
+            raise ValueError(f"unowned managed public command: {path}")
+        return
+    if not path.is_file() or not os.access(path, os.X_OK):
+        raise ValueError(f"external public command is not executable: {path}")
+
+
+def paths(home, prefix, bin_dir, unit_dir, man_dir=None, *, canonical=False):
+    home, prefix, bin_dir, unit_dir = map(absolute, (home, prefix, bin_dir, unit_dir))
+    if home != Path.home():
+        raise ValueError("deployment HOME does not match the effective owner HOME")
+    if canonical and (prefix, bin_dir, unit_dir) != (
+        home / ".local/share/gway-lcd-sound", home / ".local/bin", home / ".config/systemd/user"
+    ):
+        raise ValueError("canonical Ansible deployment paths cannot be overridden")
+    destinations = [prefix, bin_dir, unit_dir]
+    if man_dir:
+        man_dir = absolute(man_dir)
+        destinations.append(man_dir)
+    lock_state = home / ".local/state/gway-lcd-sound"
+    for i, path in enumerate(destinations):
+        if path.is_relative_to(lock_state) or lock_state.is_relative_to(path):
+            raise ValueError("deployment destinations must not overlap the owner lock state")
+        if path == home or any(path == other or path.is_relative_to(other)
+                               for j, other in enumerate(destinations) if i != j):
+            raise ValueError("deployment directories must be distinct and non-overlapping")
+        owner_path(home, path)
+    releases = prefix / "releases"
+    owner_path(home, releases)
+    pointer(releases, "current")
+    pointer(releases, "previous")
+    pending = prefix / "renderer-restart.pending"
+    entry = info(pending)
+    if entry is not None:
+        if (not stat.S_ISREG(entry.st_mode) or entry.st_uid != os.geteuid()
+                or entry.st_nlink != 1 or stat.S_IMODE(entry.st_mode) != 0o600
+                or pending.read_bytes() != b"restart required\n"):
+            raise ValueError(f"unknown renderer restart obligation: {pending}")
+    current = prefix / "current"
+    for name in COMMANDS:
+        reserved_link(bin_dir / name)
+    for name, file in PUBLIC.items():
+        public_command(bin_dir / name, current / GWAY / file)
+    reserved_link(unit_dir / Path(OBSERVER).name)
+    if man_dir:
+        reserved_link(man_dir / Path(MANPAGE).name)
+    return releases
+
+
+def verify_payload(target, files, *, allow_caches=True):
+    """Require the exact committed regular payload, allowing only legacy pycache."""
+    owner = os.geteuid()
+    owner_dir(target, owner)
+    seen = set()
+    expected_dirs = {part.as_posix() for name in files for part in Path(name).parents}
+    for directory, subdirs, names in os.walk(target, followlinks=False):
+        directory = Path(directory)
+        for name in subdirs:
+            child = directory / name
+            owner_dir(child, owner)
+            relative = child.relative_to(target)
+            if relative.as_posix() not in expected_dirs and not (
+                allow_caches and name == "__pycache__" and relative.parent.as_posix() in expected_dirs
+            ):
+                raise ValueError(f"unexpected release directory: {relative}")
+        for name in names:
+            path = directory / name
+            rel = path.relative_to(target).as_posix()
+            entry = path.lstat()
+            if (not stat.S_ISREG(entry.st_mode) or entry.st_uid != owner
+                    or entry.st_nlink != 1 or entry.st_mode & 0o022):
+                raise ValueError(f"unsafe release file: {rel}")
+            if rel not in files:
+                if allow_caches and directory.name == "__pycache__" and name.endswith(".pyc"):
+                    continue
+                raise ValueError(f"unexpected release file: {rel}")
+            data, mode = files[rel]
+            if path.read_bytes() != data or stat.S_IMODE(entry.st_mode) != mode:
+                raise ValueError(f"immutable release content or executable mode mismatch: {rel}")
+            seen.add(rel)
+    if seen != files.keys():
+        raise ValueError("incomplete immutable release: " + ", ".join(sorted(files.keys() - seen)))
+
+
+def probe(target):
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "GWAY_LCD_SOUND_FORCE_LOCAL": "1"}
+    env.pop("PYTHONPATH", None)
+    with tempfile.TemporaryDirectory(prefix="lcd-sound-probe-") as cache:
+        env["PYTHONPYCACHEPREFIX"] = cache
+        subprocess.run([sys.executable, "-B", "-c",
+                        "import pathlib,sys; sys.path.insert(0,str(pathlib.Path(sys.argv[1]))); "
+                        "import lcd_engine.hardware.discovery; import lcd_engine.system_info.collectors; "
+                        "import sound_engine.events; import event_engine.app_observer; "
+                        "import event_engine.observer_lock; import event_engine.notification_journal",
+                        str(target / GWAY)], env=env, check=True, capture_output=True, timeout=30)
+        for name in PROBES:
+            subprocess.run([str(target / GWAY / COMMANDS[name]), "--help"], env=env,
+                           check=True, capture_output=True, timeout=15)
+
+def prepare(source, revision, releases):
+    files = archive(source, revision)
+    releases = absolute(releases)
+    if releases.name != "releases":
+        raise ValueError("expected local releases directory")
+    owner_path(Path.home(), releases)
+    target = releases / revision[:12]
+    if info(target) is not None:
+        verify_payload(target, files)
+        probe(target)
+        return False
+    releases.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".staging.", dir=releases) as temp:
+        staged = Path(temp)
+        for name, (data, mode) in files.items():
+            path = staged / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            path.chmod(mode)
+        verify_payload(staged, files, allow_caches=False)
+        probe(staged)
+        verify_payload(staged, files, allow_caches=False)
+        if info(target) is not None:
+            raise ValueError("release destination appeared during preparation")
+        os.rename(staged, target)
+    return True
+
+
+def publication_release(releases, revision):
+    from deployment_lock import publication_home
+    releases = absolute(releases)
+    home = publication_home(releases)
+    owner = home.lstat().st_uid
+    if not SHA.fullmatch(revision):
+        raise ValueError("invalid publication revision")
+    target = releases / revision
+    owner_path(home, target, owner)
+    if info(target) is None:
+        raise ValueError("publication release does not exist")
+    # Refuse symlinks and unowned paths before reading the existing digest.
+    for directory, subdirs, names in os.walk(target, followlinks=False):
+        directory = Path(directory)
+        for name in subdirs:
+            owner_dir(directory / name, owner)
+        for name in names:
+            candidate = directory / name
+            entry = candidate.lstat()
+            if (not stat.S_ISREG(entry.st_mode) or entry.st_uid != owner
+                    or entry.st_nlink != 1 or entry.st_mode & 0o022):
+                raise ValueError(f"unsafe MCP release content: {candidate}")
+    mcp = runpy.run_path(str(Path(__file__).parent / "deploy/install-mcp-release.py"))
+    mcp["check"](target)
+    marker = target / ".mcp-release-digest"
+    if not marker.is_file() or marker.read_text().strip() != mcp["digest"](target):
+        raise ValueError("MCP release digest mismatch")
+    return home
+
+
+def manifest_destination(directory, path, releases, revision, *, test_registry=False,
+                         broker_checkout=None, broker_revision=None):
+    home = publication_release(releases, revision)
+    if bool(broker_checkout) != bool(broker_revision):
+        raise ValueError("broker checkout and revision must be supplied together")
+    if broker_checkout:
+        if not SHA.fullmatch(broker_revision):
+            raise ValueError("invalid broker deployment revision")
+        broker_checkout = absolute(broker_checkout)
+        if broker_checkout != home / ".local/share/gway-lcd-sound/checkouts" / broker_revision:
+            raise ValueError("unexpected broker checkout path")
+        owner = home.lstat().st_uid
+        owner_path(home, broker_checkout, owner)
+        runner = broker_checkout / "broker-deploy.sh"
+        entry = info(runner)
+        if (entry is None or not stat.S_ISREG(entry.st_mode) or entry.st_uid != owner
+                or entry.st_nlink != 1 or entry.st_mode & 0o022 or not entry.st_mode & 0o100):
+            raise ValueError("unsafe broker runner")
+    directory, path = absolute(directory), absolute(path)
+    expected = home / "mcp-registry-test" if test_registry else Path("/etc/gway-mcp-providers")
+    if directory != expected:
+        raise ValueError("unexpected MCP registry destination")
+    if path != directory / "lcd_sound.json":
+        raise ValueError("manifest must be lcd_sound.json within its declared registry")
+    for parent in reversed(directory.parents):
+        entry = info(parent)
+        if entry is None or not stat.S_ISDIR(entry.st_mode):
+            raise ValueError(f"unsafe registry ancestor: {parent}")
+    entry = info(directory)
+    if entry is not None and not stat.S_ISDIR(entry.st_mode):
+        raise ValueError("unsafe registry directory")
+    entry = info(path)
+    if entry is not None and (not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1
+                              or entry.st_uid != 0 or stat.S_IMODE(entry.st_mode) != 0o644):
+        raise ValueError("unsafe existing manifest")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="action", required=True)
+    inspect = sub.add_parser("inspect")
+    inspect.add_argument("--source", type=Path)
+    inspect.add_argument("--expected-source", type=Path)
+    inspect.add_argument("--home", type=Path, default=Path.home())
+    for name in ("prefix", "bin-dir", "unit-dir"):
+        inspect.add_argument("--" + name, type=Path, required=True)
+    inspect.add_argument("--man-dir", type=Path)
+    inspect.add_argument("--canonical", action="store_true")
+    inspect.add_argument("--commands")
+    inspect.add_argument("--public")
+    stage = sub.add_parser("prepare")
+    stage.add_argument("--source", type=Path, required=True)
+    stage.add_argument("--revision", required=True)
+    stage.add_argument("--releases", type=Path, required=True)
+    legacy = sub.add_parser("probe-existing")
+    legacy.add_argument("--target", type=Path, required=True)
+    pub = sub.add_parser("manifest-destination")
+    pub.add_argument("--directory", type=Path, required=True)
+    pub.add_argument("--path", type=Path, required=True)
+    pub.add_argument("--releases", type=Path, required=True)
+    pub.add_argument("--revision", required=True)
+    pub.add_argument("--broker-checkout")
+    pub.add_argument("--broker-revision")
+    registry_mode = pub.add_mutually_exclusive_group()
+    registry_mode.add_argument("--test-registry", action="store_true")
+    registry_mode.add_argument("--production-registry", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        if args.action == "inspect":
+            releases = paths(args.home, args.prefix, args.bin_dir, args.unit_dir, args.man_dir,
+                             canonical=args.canonical)
+            if args.commands and json.loads(args.commands) != COMMANDS:
+                raise ValueError("managed command mapping cannot be overridden")
+            if args.public and json.loads(args.public) != PUBLIC:
+                raise ValueError("public command mapping cannot be overridden")
+            if args.source:
+                if args.expected_source and args.source.resolve() != args.expected_source.resolve():
+                    raise ValueError("unexpected deployment checkout")
+                source = Path(os.path.abspath(args.source))
+                # Broker checkouts may live beside releases, never inside the
+                # mutable installation destinations or vice versa.
+                destinations = [releases, args.bin_dir, args.unit_dir]
+                if args.man_dir:
+                    destinations.append(args.man_dir)
+                if (args.prefix.is_relative_to(source) or any(
+                    source.is_relative_to(path) or path.is_relative_to(source)
+                    for path in destinations
+                )):
+                    raise ValueError("deployment destination overlaps the source checkout")
+                revision = checkout(source)
+                files = archive(source, revision)
+                target = releases / revision[:12]
+                if info(target) is not None:
+                    verify_payload(target, files)
+                print(json.dumps({"revision": revision, "short": revision[:12]}))
+            else:
+                print("{}")
+        elif args.action == "prepare":
+            # The caller holds the owner transaction; direct unwrapped use fails.
+            from deployment_lock import verify
+            verify(Path.home())
+            print("installed" if prepare(Path(os.path.abspath(args.source)), args.revision, args.releases) else "unchanged")
+        elif args.action == "probe-existing":
+            from deployment_lock import verify
+            verify(Path.home())
+            target = absolute(args.target)
+            owner_path(Path.home(), target)
+            for directory, subdirs, names in os.walk(target, followlinks=False):
+                directory = Path(directory)
+                for name in subdirs:
+                    owner_dir(directory / name, os.geteuid())
+                for name in names:
+                    path = directory / name
+                    entry = path.lstat()
+                    if (not stat.S_ISREG(entry.st_mode) or entry.st_uid != os.geteuid()
+                            or entry.st_nlink != 1 or entry.st_mode & 0o022):
+                        raise ValueError(f"unsafe legacy release file: {path}")
+            for name in EXECUTABLES:
+                path = target / name
+                owner_path(Path.home(), path.parent)
+                entry = info(path)
+                if entry is None or not stat.S_ISREG(entry.st_mode) or entry.st_uid != os.geteuid() or not os.access(path, os.X_OK):
+                    raise ValueError(f"invalid rollback command: {name}")
+            observer = target / OBSERVER
+            if info(observer) is not None and (not observer.is_file() or observer.is_symlink() or b"--notification-mode shadow" not in observer.read_bytes()):
+                raise ValueError("invalid rollback observer unit")
+            probe(target)
+        else:
+            manifest_destination(args.directory, args.path, args.releases, args.revision,
+                                 test_registry=args.test_registry, broker_checkout=args.broker_checkout,
+                                 broker_revision=args.broker_revision)
+        return 0
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        print(f"LCD/Sound preflight: {exc}", file=sys.stderr)
+        if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
+            print(exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else exc.stderr,
+                  file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

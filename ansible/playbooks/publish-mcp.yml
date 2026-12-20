@@ -15,6 +15,10 @@
           - lookup('pipe', 'id -u') == '0'
           - lcd_sound_revision is defined
           - lcd_sound_revision is match('^[a-f0-9]{40}$')
+          - not ansible_check_mode
+          - ansible_connection == "local"
+          - ansible_play_hosts_all | length == 1
+          - (lcd_sound_deployment_checkout is defined) == (lcd_sound_deployment_revision is defined)
     - name: Require enclosing owner transaction before privileged publication
       ansible.builtin.command:
         argv:
@@ -23,6 +27,27 @@
           - verify
           - --publication-releases
           - "{{ lcd_sound_release_root }}"
+      changed_when: false
+      check_mode: false
+    - name: Validate manifest destination before any registry mutation
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ playbook_dir }}/../../scripts/release_preflight.py"
+          - manifest-destination
+          - --directory
+          - "{{ lcd_sound_manifest_dir }}"
+          - --path
+          - "{{ lcd_sound_manifest_path }}"
+          - --releases
+          - "{{ lcd_sound_release_root }}"
+          - --revision
+          - "{{ lcd_sound_revision }}"
+          - --broker-checkout
+          - "{{ lcd_sound_deployment_checkout | default('') }}"
+          - --broker-revision
+          - "{{ lcd_sound_deployment_revision | default('') }}"
+          - "{{ '--test-registry' if (lcd_sound_test_registry | default(false) | bool) else '--production-registry' }}"
       changed_when: false
       check_mode: false
     - name: Validate optional broker checkout and runner
