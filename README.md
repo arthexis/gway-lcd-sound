@@ -119,7 +119,7 @@ restarting services, or clearing pending records.
 | `broker-deploy.sh` | Existing authorized, pinned provider runner; serializes staging, local install and privileged publication. |
 | `ansible/playbooks/music-audio.yml` | Explicit optional Debian-family MIDI package provisioning with `gway_music_audio_install=true`; separate privileged operation, never part of default install. |
 | `scripts/deploy/migrate-sound-command.sh inspect\|adopt\|verify` | Explicit owner-only direct local sound adoption under the shared lock; retains the original target receipt, never changes system commands or runs by default. |
-| Tracked systemd/udev templates | Separate system-level administration, not automatic installation or cleanup. |
+| Tracked systemd/udev templates | Explicit operator-managed user/system profiles, not automatic installation or cleanup. |
 
 The local command map, conditional public aliases, executable requirements and
 help/import probe lists are defined in `scripts/release_preflight.py`. Ansible and
@@ -127,7 +127,7 @@ the compatibility installer consume that contract rather than their own maps;
 historical direct-role map overrides, if supplied, must exactly match it.
 MCP staging retains its separate, narrower provider artifact requirements.
 No default installation grants privileges, installs system-wide sound/LCD aliases
-or applies optional systemd/udev templates.
+or applies optional systemd/udev templates. See the [deployment ownership contract](docs/deployment-ownership.md) for the tracked inventory, external consumers and retention boundary. Run `python3 scripts/release_preflight.py ownership` to print the source policy without inspecting or changing the host.
 
 
 ### Release-owned LCD/Sound helper CLI

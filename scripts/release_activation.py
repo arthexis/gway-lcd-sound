@@ -19,7 +19,7 @@ from deployment_lock import verify as verify_lock
 JOURNAL = "activation.pending.json"
 MARKER = "renderer-restart.pending"
 MARKER_BYTES = b"restart required\n"
-RENDERER = "lcd-lockfile.service"
+RENDERER = pre.RENDERER_UNIT
 
 
 class Layout:

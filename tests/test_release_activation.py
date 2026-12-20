@@ -103,6 +103,34 @@ esac
         self.assertTrue(observer.is_file())
         self.assertFalse(self.layout.journal.exists())
 
+    def test_existing_optional_units_are_not_installed_modified_or_started(self):
+        # Installed optional user profiles belong to their operator, not the release.
+        files = ("lcd-system-info-publisher.service", "lcd-system-info-publisher.timer",
+                 "lcd-system-info-publisher.timer.d/98-boot-stagger-30s.conf",
+                 "gway-event-sound.service")
+        for name in files:
+            path = self.unit / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("operator configuration")
+        run = subprocess.run
+
+        def forbid_service_operations(command, *args, **kwargs):
+            if Path(command[0]).name == "systemctl":
+                self.fail(f"unexpected service operation: {command}")
+            return run(command, *args, **kwargs)
+
+        # The no-renderer deployment must not contact the service manager at all,
+        # while installed command help probes still execute normally.
+        with patch.object(activation.subprocess, "run", side_effect=forbid_service_operations):
+            activation.activate(self.layout, self.old)
+            activation.activate(self.layout, self.new)
+        self.assertEqual(
+            {p.relative_to(self.unit).as_posix() for p in self.unit.rglob("*") if p.is_file()},
+            set(files) | {Path(pre.OBSERVER).name},
+        )
+        for name in files:
+            self.assertEqual((self.unit / name).read_text(), "operator configuration")
+
     def test_verify_is_read_only_and_reports_external_command(self):
         external = self.bin / "sound"
         external.symlink_to("/bin/true")

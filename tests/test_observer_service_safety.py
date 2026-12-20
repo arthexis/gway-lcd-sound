@@ -25,5 +25,5 @@ def test_installer_never_starts_observer():
     assert "systemctl --user start gway-app-observer" not in text
     assert 'result["observer"] = self.unit / Path(pre.OBSERVER).name' in text
     assert 'return str(self.current / pre.OBSERVER)' in text
-    assert 'RENDERER = "lcd-lockfile.service"' in text
+    assert 'RENDERER = pre.RENDERER_UNIT' in text
     assert '["systemctl", "--user", "restart", RENDERER]' in text
