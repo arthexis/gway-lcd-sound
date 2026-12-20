@@ -330,14 +330,28 @@ def verify_active(layout, target):
                 raise ValueError(f"missing managed {key} link")
         elif path.is_symlink() and os.readlink(path) == expected:
             raise ValueError(f"stale managed {key} link")
-    # Help-only probes exercise the installed stable links, not just staging.
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "GWAY_LCD_SOUND_FORCE_LOCAL": "1"}
-    env.pop("PYTHONPATH", None)
-    with tempfile.TemporaryDirectory(prefix="lcd-sound-active-probe-") as cache:
-        env["PYTHONPYCACHEPREFIX"] = cache
-        for name in pre.PROBES:
-            subprocess.run([str(layout.bin / name), "--help"], env=env, check=True,
-                           capture_output=True, timeout=15)
+    pre.probe_installed(layout.bin)
+
+
+def verify_installation(layout):
+    """Read-only compatibility verification; never reconcile or restart."""
+    layout.validate()
+    if state_bytes(layout.journal) is not None:
+        raise ValueError("Interrupted activation pending; rerun install or rollback to reconcile")
+    if state_bytes(layout.marker) is not None:
+        raise ValueError("Renderer restart obligation pending; rerun installation")
+    current = link_value(layout.current)
+    if current is None:
+        raise ValueError("No active LCD Sound release")
+    target = validate_target(layout, release_target(layout, current))
+    pre.probe(target, compatibility_verify=True)
+    verify_active(layout, target)
+    if target_present(target, pre.MARKER):
+        for name in pre.PUBLIC:
+            path = layout.bin / name
+            if not path.is_symlink() or os.readlink(path) != layout.stable_target(f"public:{name}"):
+                print(f"Notice: external public command preserved: {path}", file=sys.stderr)
+    return target
 
 
 def renderer_active(layout):
@@ -434,7 +448,7 @@ def activate(layout, target, *, no_restart=False):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("activate", "recover"))
+    parser.add_argument("action", choices=("activate", "recover", "verify"))
     parser.add_argument("--home", type=Path, default=Path.home())
     parser.add_argument("--prefix", type=Path, required=True)
     parser.add_argument("--bin-dir", type=Path, required=True)
@@ -452,6 +466,10 @@ def main(argv=None):
         if args.action == "recover":
             changed = recover(layout)
             print(json.dumps({"changed": changed, "recovered": changed}))
+        elif args.action == "verify":
+            if args.target is not None:
+                parser.error("verification uses the selected current release")
+            print(f"LCD Sound installation verified: {verify_installation(layout)}")
         else:
             if args.target is None:
                 parser.error("activation requires a target")

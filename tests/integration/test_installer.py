@@ -56,6 +56,21 @@ def test_versioned_install_verify_and_rollback(tmp_path):
     assert active.resolve().name == first[:12]
     assert run_raw("install", "unexpected").returncode != 0
 
+    # An explicit verify never reconciles pending state or retries a restart.
+    for name, content, diagnostic in (
+        ("activation.pending.json", "pending", "Interrupted activation pending"),
+        ("renderer-restart.pending", "restart required\n", "Renderer restart obligation pending"),
+    ):
+        pending = active.parent / name
+        pending.write_text(content)
+        pending.chmod(0o600)
+        refused = run_raw("verify")
+        assert refused.returncode != 0 and diagnostic in refused.stderr
+        assert pending.read_text() == content
+        assert active.resolve().name == first[:12]
+        pending.unlink()
+    run("verify")
+
     legacy = tmp_path / "bin" / "gway-system-notify"
     legacy.write_text("#!/bin/sh\nexit 0\n")
     legacy.chmod(0o700)
@@ -69,6 +84,7 @@ def test_versioned_install_verify_and_rollback(tmp_path):
     divergent = run_raw("verify")
     assert divergent.returncode != 0
     assert "Missing installed command: gway-lcd-sound" in divergent.stderr
+    assert dispatcher.readlink() == Path("/not-a-release-owned-dispatcher")
     run("install")
     assert dispatcher.is_symlink()
     assert "gway-lcd-sound" in os.readlink(dispatcher)

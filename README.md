@@ -86,7 +86,37 @@ bash scripts/deploy/install.sh verify
 bash scripts/deploy/install.sh rollback
 ```
 
-The compatibility installer also requires a clean Git checkout for install (no timestamp fallback), accepts only owner-contained non-overlapping destination overrides, and validates legacy rollback pointers before activation. The installer stages a versioned release under `~/.local/share/gway-lcd-sound/releases/`, atomically switches `current`, installs stable command links in `~/.local/bin`, and verifies installed entry points and Python imports. It also installs `gway-lcd-sound` and its user manual page. It restarts the user LCD lockfile service when available. Use `--no-restart` for CI or isolated tests. System-level units, udev rules, `/usr/local` helpers and their required permissions remain separate administrative setup steps; the tracked templates are not applied to a host by the installer.
+The compatibility installer also requires a clean Git checkout for install
+(no timestamp fallback), accepts only owner-contained non-overlapping destination
+overrides, and validates legacy rollback pointers before activation. It retains the
+compatibility `previous` pointer and user manual page. It restarts only a previously
+active renderer or recovers an outstanding restart obligation; `--no-restart` is
+available for CI or isolated tests, but never suppresses a pending obligation.
+Explicit `verify` is read-only with respect to deployment state: it checks the same
+managed links, local help probes and release imports without repairing links,
+restarting services, or clearing pending records.
+
+### Supported deployment entrypoints and boundaries
+
+| Entrypoint | Purpose and authority |
+| --- | --- |
+| `sh deploy.sh` | Default non-root, local Ansible install/repair; no packages, MCP publication or optional service activation. |
+| `sh deploy.sh --prune` | Separate owner-locked dry-run retention report; deletion requires explicit `--apply`. |
+| `bash scripts/deploy/install.sh install\|verify\|rollback` | Supported compatibility entrypoint; owner-contained paths, manual page and previous pointer. |
+| `ansible/playbooks/install.yml` | Direct local Ansible execution only through the owner lock as described above; canonical destination paths. |
+| `ansible/playbooks/stage-mcp-release.yml` and `publish-mcp.yml` | Explicit opt-in full-SHA provider staging and separate root manifest publication; see [broker deployment](docs/broker-deployment.md). |
+| `broker-deploy.sh` | Existing authorized, pinned provider runner; serializes staging, local install and privileged publication. |
+| `ansible/playbooks/music-audio.yml` | Explicit optional Debian-family MIDI package provisioning with `gway_music_audio_install=true`; separate privileged operation, never part of default install. |
+| `scripts/deploy/migrate-sound-command.sh` and tracked systemd/udev templates | Separate legacy/system-level administration, not automatic installation or cleanup. |
+
+The local command map, conditional public aliases, executable requirements and
+help/import probe lists are defined in `scripts/release_preflight.py`. Ansible and
+the compatibility installer consume that contract rather than their own maps;
+historical direct-role map overrides, if supplied, must exactly match it.
+MCP staging retains its separate, narrower provider artifact requirements.
+No default installation grants privileges, installs system-wide sound/LCD aliases
+or applies optional systemd/udev templates.
+
 
 ### Release-owned LCD/Sound helper CLI
 
@@ -108,7 +138,7 @@ record each legacy file's path, mode and SHA-256, copy it to an operator-owned
 backup directory, update consumers, verify the new dispatcher, and retain a
 temporary compatibility alias only when an audited consumer still needs it.
 
-OCPP-CSMS trusted self-hosted simulator CI uses this same installer and validates the installed LCD runner, status publisher, and sound monitor; passing this check does not substitute for a physical I²C/audio field test.
+The historical OCPP-CSMS trusted self-hosted simulator CI contract uses this compatibility installer and checks the installed LCD runner, status publisher and sound monitor. No direct invocation was found in the current OCPP-CSMS/OCPP Simulator main CI workflows and simulator checks reviewed for P1.1; this does not establish that pinned, external or operator invocations are retired. Keep the compatibility entrypoint until P1.2 completes caller migration and equivalent acceptance. GWay Remote still recognizes the fixed gway-lcd-sound/lcd_sound provider alias; its pinned broker contract and notification consumers are unchanged. Hardware-free checks do not substitute for a physical I²C/audio field test.
 
 ## Optional physical LCD interaction
 

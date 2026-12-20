@@ -83,6 +83,36 @@ class PreflightTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mismatch"):
             pre.prepare(self.source, self.revision, self.releases)
 
+    def test_candidate_and_explicit_compatibility_import_contract(self):
+        target = self.source
+        # The three historical verify-only imports are not a new rollback gate.
+        pre.probe(target)
+        with self.assertRaises(subprocess.CalledProcessError):
+            pre.probe(target, compatibility_verify=True)
+        for module in pre.COMPATIBILITY_VERIFY_IMPORTS:
+            self.write(pre.GWAY + module.replace(".", "/") + ".py", "# verify fixture")
+        pre.probe(target, compatibility_verify=True)
+        broken = self.write(pre.GWAY + "sound_music.py", "not valid python !!!")
+        pre.probe(target)
+        with self.assertRaises(subprocess.CalledProcessError):
+            pre.probe(target, compatibility_verify=True)
+        self.assertTrue(broken.is_file())
+        self.assertFalse(list(target.rglob("*.pyc")))
+
+    def test_installed_help_uses_same_commands_and_isolated_environment(self):
+        self.bin.mkdir(parents=True)
+        log = self.home / "probes"
+        for name in pre.PROBES:
+            path = self.bin / name
+            path.write_text("#!/bin/sh\n"
+                            'test "$1" = --help && test "$GWAY_LCD_SOUND_FORCE_LOCAL" = 1 && '
+                            'test -z "${PYTHONPATH+x}" && test -n "$PYTHONPYCACHEPREFIX" || exit 8\n'
+                            'printf "%s\\n" "${0##*/}" >> "$PROBE_LOG"\n')
+            path.chmod(0o755)
+        with patch.dict(os.environ, {"PYTHONPATH": "/untrusted", "PROBE_LOG": str(log)}):
+            pre.probe_installed(self.bin)
+        self.assertEqual(log.read_text().splitlines(), list(pre.PROBES))
+
     def test_dirty_checkout_nonroot_subtree_and_committed_symlink_refused(self):
         self.write(pre.GWAY + "new.py", "dirty")
         with self.assertRaisesRegex(ValueError, "dirty checkout"):
