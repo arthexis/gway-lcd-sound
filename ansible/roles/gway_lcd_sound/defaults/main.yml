@@ -13,3 +13,11 @@ gway_lcd_sound_commands:
   github-actions-job-started: github-actions-job-started
   github-actions-job-completed: github-actions-job-completed
   gway-app-observer: gway_app_observer.py
+  gway-lcd-sound: gway-lcd-sound
+  gway-lcd-route: gway-lcd-route
+  gway-sound-route: gway-sound-route
+# Public names are reserved only when absent or already owned by this release.
+gway_lcd_sound_public_commands:
+  lcd: gway-lcd-route
+  sound: gway-sound-route
+gway_lcd_sound_release_executables: "{{ (gway_lcd_sound_commands.values() | list) + ['sound.sh', 'lcd_control.py'] }}"
