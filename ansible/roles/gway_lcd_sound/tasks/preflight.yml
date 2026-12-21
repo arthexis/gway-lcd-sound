@@ -1,0 +1,63 @@
+---
+- name: Require non-root deployment user
+  ansible.builtin.assert:
+    that:
+      - ansible_user_uid | int != 0
+      - not ansible_check_mode
+      - ansible_connection == "local"
+      - ansible_play_hosts_all | length == 1
+    fail_msg: LCD Sound deployment requires one non-root local owner; check mode is unsupported.
+
+- name: Require enclosing owner deployment lock
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ role_path }}/../../../scripts/deployment_lock.py"
+      - verify
+      - --home
+      - "{{ ansible_env.HOME }}"
+  changed_when: false
+  check_mode: false
+
+- name: Validate checkout, owner and destinations before release mutation
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ role_path }}/../../../scripts/release_preflight.py"
+      - inspect
+      - --source
+      - "{{ gway_lcd_sound_source }}"
+      - --expected-source
+      - "{{ role_path }}/../../.."
+      - --home
+      - "{{ ansible_env.HOME }}"
+      - --prefix
+      - "{{ gway_lcd_sound_prefix }}"
+      - --bin-dir
+      - "{{ gway_lcd_sound_bin_dir }}"
+      - --unit-dir
+      - "{{ gway_lcd_sound_unit_dir }}"
+      - --man-dir
+      - "{{ gway_lcd_sound_man_dir }}"
+      - --canonical
+      - --commands
+      - "{{ (gway_lcd_sound_commands | to_json) if gway_lcd_sound_commands is defined else '' }}"
+      - --public
+      - "{{ (gway_lcd_sound_public_commands | to_json) if gway_lcd_sound_public_commands is defined else '' }}"
+  register: gway_lcd_sound_preflight
+  changed_when: false
+
+- name: Set release paths
+  ansible.builtin.set_fact:
+    gway_lcd_sound_release: "{{ (gway_lcd_sound_preflight.stdout | from_json).release }}"
+    gway_lcd_sound_current: "{{ (gway_lcd_sound_preflight.stdout | from_json).current }}"
+
+- name: Require canonical derived release pointers
+  ansible.builtin.assert:
+    that:
+      - (gway_lcd_sound_preflight.stdout | from_json).short is match('^[0-9a-f]{12}$')
+      - (gway_lcd_sound_preflight.stdout | from_json).releases == (gway_lcd_sound_prefix ~ '/releases')
+      - gway_lcd_sound_release == (gway_lcd_sound_preflight.stdout | from_json).release
+      - gway_lcd_sound_current == (gway_lcd_sound_preflight.stdout | from_json).current
+      - gway_lcd_sound_release == (gway_lcd_sound_prefix ~ '/releases/' ~ (gway_lcd_sound_preflight.stdout | from_json).short)
+      - gway_lcd_sound_current == (gway_lcd_sound_prefix ~ '/current')

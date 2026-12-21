@@ -1,0 +1,22 @@
+---
+- name: Activate verified release with durable compensation and renderer recovery
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ role_path }}/../../../scripts/release_activation.py"
+      - activate
+      - --home
+      - "{{ ansible_env.HOME }}"
+      - --prefix
+      - "{{ gway_lcd_sound_prefix }}"
+      - --bin-dir
+      - "{{ gway_lcd_sound_bin_dir }}"
+      - --unit-dir
+      - "{{ gway_lcd_sound_unit_dir }}"
+      - --man-dir
+      - "{{ gway_lcd_sound_man_dir }}"
+      - --canonical
+      - --target
+      - "{{ gway_lcd_sound_release }}"
+  register: gway_lcd_sound_activated
+  changed_when: gway_lcd_sound_activated.rc == 0 and (gway_lcd_sound_activated.stdout | from_json).changed | bool
