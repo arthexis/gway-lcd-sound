@@ -79,9 +79,10 @@ for state in activation.pending.json renderer-restart.pending; do
   test ! -e "$prefix/$state" && test ! -L "$prefix/$state" || exit 1
 done
 systemctl --user show lcd-lockfile.service gway-app-observer.service -p LoadState -p ActiveState
+# Check the configured route destination is authorized before querying it.
 for route in gway-lcd-route gway-sound-route; do
-  "$HOME/.local/bin/$route" --help
-  GWAY_LCD_SOUND_FORCE_LOCAL=1 "$HOME/.local/bin/$route" --help
+  "$HOME/.local/bin/$route" status
+  GWAY_LCD_SOUND_FORCE_LOCAL=1 "$HOME/.local/bin/$route" status
 done
 ```
 
