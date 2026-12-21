@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib
+import io
 import os
 from pathlib import Path
 import subprocess
@@ -289,6 +290,80 @@ esac
         self.assertEqual(self.restarts(), 3)
         self.assertFalse(activation.activate(self.layout, self.old)["changed"])
         self.assertEqual(self.restarts(), 3)
+
+    def test_user_bus_diagnostics_keep_original_error(self):
+        error = subprocess.CalledProcessError(1, ["systemctl", "--user", "show", activation.RENDERER],
+                                              stderr=b"Failed to connect to bus")
+        with patch.object(sys, "stderr", new_callable=io.StringIO) as stderr:
+            self.assertEqual(pre.report_failure("activation", error), 2)
+            self.assertIn("DBUS_SESSION_BUS_ADDRESS", stderr.getvalue())
+            self.assertIn("Failed to connect to bus", stderr.getvalue())
+
+    def test_layout_profiles_fail_before_mutation_and_never_enable_units(self):
+        for profile in ("local-renderer", "publish-mcp", "music-audio"):
+            with self.subTest(profile=profile), self.assertRaises(ValueError):
+                activation.activate(self.layout, self.old, profile=profile)
+        self.assertFalse(self.layout.current.exists())
+        with patch.object(activation, "renderer_active", return_value=False):
+            activation.activate(self.layout, self.old, profile="sender-only")
+        self.renderer()
+        with self.assertRaisesRegex(ValueError, "sender-only"):
+            activation.activate(self.layout, self.new, profile="sender-only")
+        self.assertEqual(self.layout.current.resolve(), self.old)
+        (self.home / "state").write_text("inactive")
+        result = activation.activate(self.layout, self.new, profile="local-renderer", defer_restart=True)
+        self.assertFalse(result["renderer_restart_pending"])
+        self.assertEqual(self.restarts(), 0)
+
+    def test_deferred_renderer_survives_interruption_and_retries_until_healthy(self):
+        self.renderer()
+        result = activation.activate(self.layout, self.old, defer_restart=True)
+        self.assertTrue(result["renderer_restart_pending"])
+        self.assertFalse(result["renderer_restarted"])
+        self.assertFalse(self.layout.journal.exists())
+        self.assertEqual(self.restarts(), 0)
+        self.assertTrue(self.layout.marker.exists())
+        # A lost notification must be recovered on the same SHA.
+        retry = activation.activate(self.layout, self.old, defer_restart=True)
+        self.assertTrue(retry["changed"] and retry["renderer_restart_pending"])
+        with self.assertRaisesRegex(ValueError, "active release changed"):
+            activation.finish_renderer(self.layout, self.new)
+        self.assertEqual(self.restarts(), 0)
+        (self.home / "health-failure").touch()
+        with self.assertRaises(subprocess.CalledProcessError):
+            activation.finish_renderer(self.layout, self.old)
+        self.assertTrue(self.layout.marker.exists())
+        (self.home / "health-failure").unlink()
+        activation.finish_renderer(self.layout, self.old)
+        self.assertFalse(self.layout.marker.exists())
+        self.assertFalse(activation.activate(self.layout, self.old, defer_restart=True)["changed"])
+        with self.assertRaisesRegex(ValueError, "pending renderer restart"):
+            activation.finish_renderer(self.layout, self.old)
+        self.assertEqual(self.restarts(), 2)
+
+    def test_handler_rejects_journal_or_missing_unit_and_preserves_marker(self):
+        self.renderer()
+        activation.activate(self.layout, self.old, defer_restart=True)
+        activation.private_bytes(self.layout.journal, b"{}")
+        with self.assertRaisesRegex(ValueError, "unfinished activation journal"):
+            activation.finish_renderer(self.layout, self.old)
+        self.layout.journal.unlink()
+        (self.unit / activation.RENDERER).unlink()
+        with self.assertRaisesRegex(ValueError, "unit is absent"):
+            activation.finish_renderer(self.layout, self.old)
+        with self.assertRaisesRegex(ValueError, "sender-only"):
+            activation.activate(self.layout, self.old, profile="sender-only")
+        self.assertTrue(self.layout.marker.exists())
+        self.assertEqual(self.restarts(), 0)
+
+    def test_same_sha_link_repair_does_not_notify_renderer(self):
+        self.renderer()
+        activation.activate(self.layout, self.old)
+        (self.bin / "gway-lcd-route").unlink()
+        result = activation.activate(self.layout, self.old, defer_restart=True)
+        self.assertTrue(result["changed"])
+        self.assertFalse(result["renderer_restart_pending"])
+        self.assertEqual(self.restarts(), 1)
 
     def test_active_renderer_obligation_survives_compensation(self):
         self.renderer()

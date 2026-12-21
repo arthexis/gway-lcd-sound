@@ -40,8 +40,9 @@ publication use the same owner-scoped `~/.local/state/gway-lcd-sound/deploy.lock
 The regular owner-only 0600 lock is never deleted; contenders wait up to three
 60-second intervals before failing. Mutating direct Ansible invocations require
 an enclosing lock (`python3 scripts/deployment_lock.py run -- ansible-playbook ...`);
-use `sh deploy.sh` for ordinary install. Supported install options are no options
-or verbosity (`-v` through `-vvvv`, `--verbose`). Single informational options
+use `sh deploy.sh` for ordinary install. The optional leading `--profile` selects
+a local layout. Verbosity (`-v` through `-vvvv`, `--verbose`) can follow it.
+Single informational options
 (`--syntax-check`, `--list-hosts`, `--list-tasks`, `--list-tags`, `--help`, `--version`)
 run without acquiring a lock. `--check`, inventory/connection overrides, arbitrary
 extra vars, task selection and other options are rejected before deployment.
@@ -58,11 +59,36 @@ imports four ordered phases under that same lock:
 | `stage.yml` | Create owner-local directories and prepare or verify the exact committed payload. |
 | `activate.yml` | Converge managed commands, unit and manual links; switch the release pointers; verify installed interfaces and satisfy the durable renderer restart obligation. |
 
-The final phase delegates to a single journaled helper transaction; splitting its
-managed links, cutover and health checks into independent Ansible mutations would
-break compensation. There are no standalone task-file entrypoints, phase tags,
-new handlers or optional profiles. Read-only guards and unchanged releases retain
-their existing changed-status reporting.
+The activation helper keeps link convergence, cutover and installed verification
+in one journal. Once that transaction commits, the role flushes its renderer
+handler only for an outstanding restart. The handler rechecks the active target,
+the journal and the durable marker under the same lock. A lost notification,
+failed restart or failed health check leaves a retry for the next install.
+Compatibility installs and rollbacks finish their restart inline. Repairing an
+alias or the shadow observer alone does not restart an active renderer.
+
+### Local profiles and offline installation
+
+| Command | Existing host layout |
+| --- | --- |
+| `sh deploy.sh` or `sh deploy.sh --profile auto` | Discover the user unit as before. |
+| `sh deploy.sh --profile sender-only` | Require no local renderer unit and no outstanding renderer restart. |
+| `sh deploy.sh --profile local-renderer` | Require an existing local renderer unit. An inactive unit stays inactive unless a prior restart is pending. |
+
+These checks run before recovery or staging. They never provision, enable or
+remove units. The corresponding role variable is `gway_lcd_sound_profile`.
+MCP staging/publication and MIDI package provisioning have separate playbooks
+and privilege boundaries. They cannot be selected through this flag.
+
+For offline use, transfer a reviewed clean Git checkout with its commit objects,
+executable modes and all required files. Preinstall Python 3, Git, Ansible Core
+and host runtime dependencies. CI exercises Ansible Core 2.16–2.18. As the
+non-root owner, compare `git rev-parse HEAD` to the approved full SHA and ensure
+`git status --porcelain --untracked-files=all` is empty. Run `sh deploy.sh`
+and `sh deploy.sh --verify`. Local staging reads the selected commit directly,
+without fetching or installing packages. A source archive lacking Git metadata
+cannot establish revision identity. See the [acceptance procedure](docs/operations/gway/m4-acceptance.md)
+for timing, rollback and separate field checks.
 
 Install uses a clean local Git checkout and its exact committed payload (12-character
 release directory maintained for compatibility), not the mutable filesystem tree.

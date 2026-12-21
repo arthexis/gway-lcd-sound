@@ -6,3 +6,5 @@ gway_lcd_sound_unit_dir: "{{ ansible_env.HOME }}/.config/systemd/user"
 gway_lcd_sound_man_dir: "{{ ansible_env.HOME }}/.local/share/man/man1"
 # Command and probe contracts live in scripts/release_preflight.py.
 # Optional historical command-map overrides are validated, not used as configuration.
+# Assert a local unit layout only. MCP and music remain separate playbooks.
+gway_lcd_sound_profile: auto

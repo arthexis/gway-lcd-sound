@@ -16,7 +16,16 @@
       - --man-dir
       - "{{ gway_lcd_sound_man_dir }}"
       - --canonical
+      - --profile
+      - "{{ gway_lcd_sound_profile }}"
+      - --defer-renderer-restart
       - --target
       - "{{ gway_lcd_sound_release }}"
+  notify: Complete pending LCD Sound renderer restart
   register: gway_lcd_sound_activated
   changed_when: gway_lcd_sound_activated.rc == 0 and (gway_lcd_sound_activated.stdout | from_json).changed | bool
+
+# Complete health verification before returning to the caller under the owner lock.
+- name: Flush the durable renderer obligation
+  ansible.builtin.meta: flush_handlers
+  when: (gway_lcd_sound_activated.stdout | from_json).renderer_restart_pending | bool

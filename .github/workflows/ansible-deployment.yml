@@ -81,6 +81,8 @@ jobs:
           mkdir -p "$HOME"
           python3 scripts/release_preflight.py ownership
           python3 -m unittest discover -s tests -p test_release_preflight.py
+          python3 -m unittest discover -s tests -p test_release_activation.py
+          python3 -m unittest discover -s tests -p test_deploy_entrypoint.py
           sh deploy.sh --syntax-check
           # Static phase imports must be discoverable without creating an owner
           # lock or running any phase of the install.
@@ -119,7 +121,12 @@ jobs:
           test ! -e "$HOME/.local/share/gway-lcd-sound/current"
           rm "$GITHUB_WORKSPACE/lcd-sound-ci-untracked"
           trap - EXIT
-          sh deploy.sh
+          if sh deploy.sh --profile local-renderer; then exit 1; fi
+          test ! -e "$HOME/.local/share/gway-lcd-sound/current"
+          test ! -e "$HOME/.local/share/gway-lcd-sound/releases"
+          start=$(date +%s%N)
+          sh deploy.sh --profile sender-only
+          echo "First install (ms) $(( ($(date +%s%N) - start) / 1000000 ))" | tee -a "$GITHUB_STEP_SUMMARY"
           test -L "$HOME/.local/share/gway-lcd-sound/current"
           test "$(find "$HOME/.config/systemd/user" -mindepth 1 -printf '%P\n' | sort)" = "gway-app-observer.service"
           test ! -e "$HOME/.local/share/gway-lcd-sound/current/config"
@@ -142,10 +149,12 @@ jobs:
           HOME: ${{ runner.temp }}/lcd-sound-home
         run: |
           before=$(readlink "$HOME/.local/share/gway-lcd-sound/current")
+          start=$(date +%s%N)
           if ! ANSIBLE_NOCOLOR=1 ANSIBLE_STDOUT_CALLBACK=default sh deploy.sh > "$HOME/redeploy.log" 2>&1; then
             cat "$HOME/redeploy.log"
             exit 1
           fi
+          echo "Unchanged install (ms) $(( ($(date +%s%N) - start) / 1000000 ))" | tee -a "$GITHUB_STEP_SUMMARY"
           cat "$HOME/redeploy.log"
           grep -Eq 'changed=0 +unreachable=0 +failed=0' "$HOME/redeploy.log"
           after=$(readlink "$HOME/.local/share/gway-lcd-sound/current")
@@ -256,12 +265,15 @@ jobs:
           chmod +x "$HOME/fake-bin/systemctl"
           prefix="$HOME/.local/share/gway-lcd-sound"
           echo inactive > "$HOME/renderer-state"
-          sh deploy.sh
+          if sh deploy.sh --profile sender-only; then exit 1; fi
+          test ! -e "$prefix/current"
+          sh deploy.sh --profile local-renderer
           test ! -e "$HOME/restarts"
           echo active > "$HOME/renderer-state"
           rm "$prefix/current"
           touch "$HOME/bus-failure"
-          if sh deploy.sh; then exit 1; fi
+          if sh deploy.sh > "$HOME/bus.log" 2>&1; then exit 1; fi
+          grep -q DBUS_SESSION_BUS_ADDRESS "$HOME/bus.log" || { cat "$HOME/bus.log"; exit 1; }
           test ! -e "$prefix/current"
           rm "$HOME/bus-failure"
           touch "$HOME/restart-failure"
@@ -270,10 +282,15 @@ jobs:
           test "$(wc -l < "$HOME/restarts")" -eq 1
           rm "$HOME/restart-failure"
           echo failed > "$HOME/renderer-state"
-          sh deploy.sh
+          sh deploy.sh --profile local-renderer
           test ! -e "$prefix/renderer-restart.pending"
           test "$(wc -l < "$HOME/restarts")" -eq 2
           sh deploy.sh
+          test "$(wc -l < "$HOME/restarts")" -eq 2
+          # Repair only a managed link while the renderer is active.
+          rm "$HOME/.local/bin/gway-lcd-route"
+          sh deploy.sh --profile local-renderer
+          test -x "$HOME/.local/bin/gway-lcd-route"
           test "$(wc -l < "$HOME/restarts")" -eq 2
           # Use a separate checkout with a distinct commit for a normal upgrade.
           checkout="$HOME/upgrade-checkout"
@@ -281,7 +298,9 @@ jobs:
           git -C "$checkout" checkout --quiet --detach "$(git rev-parse HEAD)"
           git -C "$checkout" -c user.name=CI -c user.email=ci@example.invalid commit --allow-empty -m 'Test next release'
           before=$(readlink "$prefix/current")
+          start=$(date +%s%N)
           sh "$checkout/deploy.sh"
+          echo "Active renderer upgrade (ms) $(( ($(date +%s%N) - start) / 1000000 ))" | tee -a "$GITHUB_STEP_SUMMARY"
           test "$(readlink "$prefix/current")" != "$before"
           test "$(wc -l < "$HOME/restarts")" -eq 3
           sh "$checkout/deploy.sh"
