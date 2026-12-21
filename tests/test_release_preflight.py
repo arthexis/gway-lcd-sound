@@ -319,7 +319,13 @@ for line in sys.stdin:
             path.chmod(0o755)
         with patch.dict(os.environ, {"PYTHONPATH": "/untrusted", "PROBE_LOG": str(log)}):
             pre.probe_installed(self.bin)
-        self.assertEqual(log.read_text().splitlines(), list(pre.PROBES))
+        self.assertCountEqual(log.read_text().splitlines(), pre.PROBES)
+        # A failing child must fail the whole pass, including the last probe.
+        (self.bin / pre.PROBES[-1]).write_text("#!/bin/sh\nexit 19\n")
+        with patch.dict(os.environ, {"PROBE_LOG": str(log)}):
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                pre.probe_installed(self.bin)
+        self.assertEqual(failure.exception.returncode, 19)
 
     def test_dirty_checkout_nonroot_subtree_and_committed_symlink_refused(self):
         self.write(pre.GWAY + "new.py", "dirty")
