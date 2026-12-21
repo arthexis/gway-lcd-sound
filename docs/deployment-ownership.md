@@ -35,7 +35,10 @@ test requires new tracked configuration or deploy systemd files to be classified
 before CI can pass; a new template is not permission to deploy it. Existing
 machine-specific values such as `arthe`, `/home/arthe`, device selectors, GPIO,
 and timing settings are historical examples and require explicit local review.
-P3.2 owns future opt-in profiles and their lifecycle; do not broaden this default.
+The local `auto`, `sender-only` and `local-renderer` profiles validate existing
+owner layouts. Only the existing renderer may receive a marker-backed restart
+after the link transaction commits. The observer stays shadow-only. The
+privileged MIDI and MCP operations remain separate explicit playbooks.
 
 ## Cross-repository and external boundaries
 

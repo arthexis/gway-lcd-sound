@@ -1,0 +1,15 @@
+---
+- name: Complete pending LCD Sound renderer restart
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ role_path }}/../../../scripts/release_activation.py"
+      - finish-renderer
+      - --canonical
+      - --home
+      - "{{ ansible_env.HOME }}"
+      - --target
+      - "{{ gway_lcd_sound_release }}"
+  when: (gway_lcd_sound_activated.stdout | from_json).renderer_restart_pending | bool
+  register: gway_lcd_sound_renderer_result
+  changed_when: gway_lcd_sound_renderer_result.rc == 0 and (gway_lcd_sound_renderer_result.stdout | from_json).renderer_restarted | bool

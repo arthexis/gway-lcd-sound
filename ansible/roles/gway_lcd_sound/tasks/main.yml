@@ -1,8 +1,7 @@
 ---
 # Ordered, static phases of one owner-locked transaction.
 # Do not add phase tags or use these task files as standalone entrypoints.
-# Managed links, pointer cutover, verification and renderer recovery stay
-# together in release_activation.py; Ansible must not split that journal.
+# The link transaction commits before the marker-backed renderer handler.
 
 - name: Validate owner, lock, checkout and canonical paths
   ansible.builtin.import_tasks: preflight.yml
@@ -13,5 +12,5 @@
 - name: Stage or verify the immutable committed release
   ansible.builtin.import_tasks: stage.yml
 
-- name: Converge managed links, activate and verify health atomically
+- name: Converge managed links, commit activation and verify renderer health
   ansible.builtin.import_tasks: activate.yml

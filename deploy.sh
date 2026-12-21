@@ -15,12 +15,21 @@ if [ "${1:-}" = "--verify" ]; then
   [ "$#" -eq 1 ] || { echo "--verify must be used alone" >&2; exit 2; }
   exec python3 "$ROOT/scripts/deployment_lock.py" run -- python3 "$ROOT/scripts/release_activation.py" verify --canonical
 fi
+# Local profiles assert the operator-provisioned layout. Privileged playbooks
+# are deliberately unreachable through this non-root entrypoint.
+profile=
+if [ "${1:-}" = "--profile" ]; then
+  case "${2:-}" in
+    auto|sender-only|local-renderer) profile=$2; shift 2 ;;
+    *) echo "Expected --profile auto, sender-only or local-renderer" >&2; exit 2 ;;
+  esac
+fi
 # Only explicit local install/verbosity and single informational modes are supported.
 # Reject target, transport, extra-vars, task/tag selection and check mode before
 # creating any lock or launching Ansible.
 case "${1:-}" in
   -h|--help|--version|--syntax-check|--list-hosts|--list-tasks|--list-tags)
-    [ "$#" -eq 1 ] || { echo "Informational mode must be used alone" >&2; exit 2; }
+    [ "$#" -eq 1 ] && [ -z "$profile" ] || { echo "Informational mode must be used alone" >&2; exit 2; }
     informational=1 ;;
   *)
     informational=0
@@ -38,5 +47,8 @@ if [ "$informational" -eq 1 ]; then
   exec ansible-playbook "$ROOT/ansible/playbooks/install.yml" -i localhost, -c local "$@"
 fi
 
+if [ -n "$profile" ]; then
+  set -- -e "gway_lcd_sound_profile=$profile" "$@"
+fi
 # Hold the owner's shared lock through convergence and verification.
 exec python3 "$ROOT/scripts/deployment_lock.py" run -- ansible-playbook "$ROOT/ansible/playbooks/install.yml" -i localhost, -c local "$@"

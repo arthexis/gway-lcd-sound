@@ -127,6 +127,28 @@ class DeployEntrypointTests(unittest.TestCase):
             "-i", "localhost,", "-c", "local", "-vv",
         ])
 
+    def test_profiles_only_select_owner_local_install(self):
+        (self.fakebin / "python3").symlink_to(sys.executable)
+        self.fake("ansible-playbook", """printf '%s\n' "$@" > "$LOG" """)
+        for profile in ("auto", "sender-only", "local-renderer"):
+            with self.subTest(profile=profile):
+                result = self.deploy("--profile", profile, "-v")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.log.read_text().splitlines(), [
+                    str(ROOT / "ansible/playbooks/install.yml"), "-i", "localhost,", "-c", "local",
+                    "-e", f"gway_lcd_sound_profile={profile}", "-v",
+                ])
+
+    def test_profiles_cannot_select_privileged_or_partial_operations(self):
+        self.fake("ansible-playbook", 'echo unexpected > "$LOG"')
+        for args in ((), ("mcp",), ("music-audio",), ("sender-only", "--verify"),
+                     ("auto", "--prune"), ("auto", "--list-tags"), ("auto", "-e", "a=b"),
+                     ("local-renderer", "--profile", "auto")):
+            with self.subTest(args=args):
+                self.assertEqual(self.deploy("--profile", *args).returncode, 2)
+                self.assertFalse(self.log.exists())
+                self.assertFalse((self.home / ".local/state").exists())
+
     def test_reject_unsafe_options_without_ansible_or_lock(self):
         self.fake("ansible-playbook", 'echo unexpected > "$LOG"')
         for args in (("--check",), ("-e", "gway_lcd_sound_prefix=/tmp/elsewhere"),

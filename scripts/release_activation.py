@@ -398,8 +398,25 @@ def restart_renderer(layout):
     remove_record(layout.marker)
 
 
-def activate(layout, target, *, no_restart=False):
+def finish_renderer(layout, target):
+    """A handler may discharge only the verified, committed release's obligation."""
     layout.validate()
+    if state_bytes(layout.journal) is not None:
+        raise ValueError("unfinished activation journal prevents renderer restart")
+    if state_bytes(layout.marker) != MARKER_BYTES:
+        raise ValueError("expected a pending renderer restart")
+    target = validate_target(layout, target)
+    if release_target(layout, link_value(layout.current) or "") != target:
+        raise ValueError("active release changed before renderer restart")
+    restart_renderer(layout)
+    return {"renderer_restarted": True, "release": str(target)}
+
+
+def activate(layout, target, *, no_restart=False, defer_restart=False, profile="auto"):
+    layout.validate()
+    pre.check_profile(profile, layout.prefix, layout.unit)
+    if defer_restart and (not layout.canonical or no_restart):
+        raise ValueError("deferred restart requires canonical activation with restart enabled")
     recovered = recover(layout)
     layout.validate()
     target = validate_target(layout, target)
@@ -457,10 +474,11 @@ def activate(layout, target, *, no_restart=False):
                                capture_output=True, timeout=15)
             except (OSError, subprocess.SubprocessError):
                 print("Warning: user daemon-reload unavailable; run it after login", file=sys.stderr)
-    if restart:
+    if restart and not defer_restart:
         restart_renderer(layout)
     return {"changed": bool(entries or recovered or restart), "recovered": recovered,
-            "renderer_restarted": restart, "release": str(target)}
+            "renderer_restarted": restart and not defer_restart,
+            "renderer_restart_pending": restart and defer_restart, "release": str(target)}
 
 
 def compatibility(action, *, no_restart=False):
@@ -512,7 +530,7 @@ def main(argv=None):
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             return pre.report_failure("compatibility", exc)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("activate", "recover", "verify"))
+    parser.add_argument("action", choices=("activate", "recover", "verify", "finish-renderer"))
     parser.add_argument("--home", type=Path, default=Path.home())
     parser.add_argument("--prefix", type=Path)
     parser.add_argument("--bin-dir", type=Path)
@@ -520,6 +538,8 @@ def main(argv=None):
     parser.add_argument("--man-dir", type=Path)
     parser.add_argument("--canonical", action="store_true")
     parser.add_argument("--target", type=Path)
+    parser.add_argument("--profile", choices=pre.LOCAL_PROFILES, default="auto")
+    parser.add_argument("--defer-renderer-restart", action="store_true")
     parser.add_argument("--no-restart", action="store_true")
     args = parser.parse_args(argv)
     try:
@@ -531,7 +551,13 @@ def main(argv=None):
         verify_lock(args.home)
         layout = Layout(args.home, *destinations, canonical=args.canonical)
         layout.validate()
-        if args.action == "recover":
+        if args.action != "activate" and (args.defer_renderer_restart or args.profile != "auto"):
+            parser.error("profiles and deferred restart apply only to activation")
+        if args.action == "finish-renderer":
+            if not args.canonical or args.target is None or args.no_restart:
+                parser.error("renderer handler requires a canonical target")
+            print(json.dumps(finish_renderer(layout, args.target)))
+        elif args.action == "recover":
             changed = recover(layout)
             print(json.dumps({"changed": changed, "recovered": changed}))
         elif args.action == "verify":
@@ -541,7 +567,8 @@ def main(argv=None):
         else:
             if args.target is None:
                 parser.error("activation requires a target")
-            print(json.dumps(activate(layout, args.target, no_restart=args.no_restart)))
+            print(json.dumps(activate(layout, args.target, no_restart=args.no_restart,
+                                      defer_restart=args.defer_renderer_restart, profile=args.profile)))
         return 0
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         return pre.report_failure("activation", exc)

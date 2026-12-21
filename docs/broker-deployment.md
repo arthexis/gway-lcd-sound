@@ -19,6 +19,23 @@ Publication verification restores the previous manifest on failure. Existing
 application rollback remains the responsibility of the provider installer.
 Do not remove a checkout referenced by the manifest or an active deployment.
 
+## Profile boundaries and offline recovery
+
+The broker uses the default `auto` owner installation between its explicit MCP
+stage and publication. A normal `deploy.sh` invocation, including either explicit
+local profile, cannot select privileged publication or MIDI packages. An offline
+broker needs the reviewed detached Git checkout and preinstalled dependencies
+on the node. Verify the declared checkout SHA before dispatch. A stale pin can
+reinstall an older revision even when the repository default branch has moved.
+
+A failed local renderer handler stops the broker before publication. Restore the
+owner's systemd user bus and retry the same approved transaction with the marker
+intact. After a publication failure, check both the restored registry and the
+local release pointers. Manifest rollback only restores the registry. If a local
+rollback is needed, verify the previous target first and use the documented
+owner rollback procedure. Keep pinned checkouts and independently promoted sound
+targets until their respective owners have verified migration.
+
 ## Shared deployment lock
 
 The broker holds the owner's normal deployment lock across MCP staging, local

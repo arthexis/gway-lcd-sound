@@ -1,6 +1,6 @@
 # M4 validation and field acceptance
 
-M4 has one source PR, but **GitHub CI cannot establish live Gway-001 state**.
+**GitHub CI cannot establish live gway-001 state.**
 Use the M3 cutover procedure at `docs/operations/gway/m3-field-cutover.md`.
 Do not mark the host migration complete until field evidence is attached.
 
@@ -42,3 +42,53 @@ remaining consumer count is zero. Keep `/usr/local/bin/sound` and Codex
 hooks outside this migration.
 
 **M4 is not field-complete until this evidence exists.**
+
+## Deployment refactor acceptance (epic #123)
+
+CI records milliseconds for first installation, unchanged installation and an
+upgrade with a simulated active renderer. Compare timings on equivalent runners.
+Use the exact reviewed revision and record separate wall-clock time for a canary
+deployment, including any provider staging and publication.
+
+1. Before an authorized canary deployment, confirm gway-001 identity and capacity,
+   check for competing deployments, backups and active charging, and record
+   `current`, `previous`, the provider revision and the independent public sound
+   target. Confirm a recovery path. Check that the deployment source selects the
+   intended full SHA. Do not replay a stale broker pin.
+2. After the deployment, run the checks below as the owner. Confirm the installed
+   directory matches the approved short SHA and the provider receipt records
+   the intended full SHA when using MCP. Inspect external aliases separately.
+3. Verify the renderer state and shadow-only observer definition. Compare to the
+   pre-deployment state. A failed user bus probe needs a working owner session,
+   correct `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS`. Keep any pending
+   records and rerun the approved deployment after recovery.
+4. With explicit authorization, issue one short LCD message and one brief sound
+   on gway-001. Respect mute and collect renderer and playback evidence. Record
+   physical observations separately. A queued message alone cannot prove display.
+
+```sh
+set -eu
+prefix="$HOME/.local/share/gway-lcd-sound"
+sh deploy.sh --verify
+readlink -f "$prefix/current"
+for name in lcd sound gway-lcd-route gway-sound-route gway-lcd-sound; do
+  readlink -f "$HOME/.local/bin/$name"
+done
+readlink -f "$HOME/.config/systemd/user/gway-app-observer.service"
+for state in activation.pending.json renderer-restart.pending; do
+  test ! -e "$prefix/$state" && test ! -L "$prefix/$state" || exit 1
+done
+systemctl --user show lcd-lockfile.service gway-app-observer.service -p LoadState -p ActiveState
+for route in gway-lcd-route gway-sound-route; do
+  "$HOME/.local/bin/$route" --help
+  GWAY_LCD_SOUND_FORCE_LOCAL=1 "$HOME/.local/bin/$route" --help
+done
+```
+
+For a local rollback, inspect `readlink -f "$prefix/previous"`, confirm the
+target is the intended owner-managed release and run
+`bash scripts/deploy/install.sh rollback` from the reviewed checkout with the
+default owner paths. Repeat verification. Review MCP and root sound pins
+independently. Use `sh deploy.sh --prune --json` for a dry-run inventory only.
+Keep referenced releases and honor any coordination blocker. Installation,
+acceptance and rollback require no destructive pruning.

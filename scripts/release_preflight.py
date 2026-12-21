@@ -39,6 +39,7 @@ MANPAGE = "docs/man/man1/gway-lcd-sound.1"
 # The release owns these two non-payload assets, not the optional host profiles.
 LOCAL_RELEASE_ASSETS = (OBSERVER, MANPAGE)
 RENDERER_UNIT = "lcd-lockfile.service"
+LOCAL_PROFILES = ("auto", "sender-only", "local-renderer")
 MCP_MARKER = ".mcp-release-digest"
 MCP_REQUIRED = {GWAY + name for name in (
     "lcd-sound-mcp", "lcd_sound_mcp.py", "gway-lcd-sound", "lcd_control.py", "sound.sh"
@@ -312,10 +313,23 @@ def paths(home, prefix, bin_dir, unit_dir, man_dir=None, *, canonical=False):
     return releases
 
 
+def check_profile(profile, prefix, unit_dir):
+    """Assert a pre-provisioned host layout without querying or changing systemd."""
+    if profile not in LOCAL_PROFILES:
+        raise ValueError("unknown local deployment profile")
+    unit = unit_dir / RENDERER_UNIT
+    if profile == "sender-only" and (info(unit) is not None
+                                     or info(prefix / "renderer-restart.pending") is not None):
+        raise ValueError("sender-only requires an absent renderer unit and no pending restart")
+    if profile == "local-renderer" and not unit.is_file():
+        raise ValueError("local-renderer requires an existing user renderer unit")
+
+
 def inspect_local(home, prefix, bin_dir, unit_dir, man_dir=None, *, canonical=False,
-                  source=None, expected_source=None, commands=None, public=None):
+                  source=None, expected_source=None, commands=None, public=None, profile="auto"):
     """Read-only shared plan for the canonical and compatibility installers."""
     releases = paths(home, prefix, bin_dir, unit_dir, man_dir, canonical=canonical)
+    check_profile(profile, prefix, unit_dir)
     if commands and json.loads(commands) != COMMANDS:
         raise ValueError("managed command mapping cannot be overridden")
     if public and json.loads(public) != PUBLIC:
@@ -381,6 +395,11 @@ def probe_existing(target):
 def report_failure(context, exc):
     """Common validation/operation-failure diagnostic and exit status."""
     print(f"LCD/Sound {context}: {exc}", file=sys.stderr)
+    if isinstance(exc, (subprocess.CalledProcessError, subprocess.TimeoutExpired)) and (
+            isinstance(exc.cmd, (tuple, list)) and list(exc.cmd[:2]) == ["systemctl", "--user"]):
+        print("Check the release owner's systemd user manager, XDG_RUNTIME_DIR and "
+              "DBUS_SESSION_BUS_ADDRESS. Retry deployment after recovery. "
+              "Keep any pending renderer marker.", file=sys.stderr)
     if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
         print(exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else exc.stderr,
               file=sys.stderr)
@@ -682,6 +701,7 @@ def main(argv=None):
         inspect.add_argument("--" + name, type=Path, required=True)
     inspect.add_argument("--man-dir", type=Path)
     inspect.add_argument("--canonical", action="store_true")
+    inspect.add_argument("--profile", choices=LOCAL_PROFILES, default="auto")
     inspect.add_argument("--commands")
     inspect.add_argument("--public")
     stage = sub.add_parser("prepare")
@@ -708,7 +728,7 @@ def main(argv=None):
             print(json.dumps(inspect_local(
                 args.home, args.prefix, args.bin_dir, args.unit_dir, args.man_dir,
                 canonical=args.canonical, source=args.source, expected_source=args.expected_source,
-                commands=args.commands, public=args.public,
+                commands=args.commands, public=args.public, profile=args.profile,
             )))
         elif args.action == "prepare":
             # The caller holds the owner transaction; direct unwrapped use fails.

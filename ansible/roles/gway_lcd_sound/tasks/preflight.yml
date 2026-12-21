@@ -40,6 +40,8 @@
       - --man-dir
       - "{{ gway_lcd_sound_man_dir }}"
       - --canonical
+      - --profile
+      - "{{ gway_lcd_sound_profile }}"
       - --commands
       - "{{ (gway_lcd_sound_commands | to_json) if gway_lcd_sound_commands is defined else '' }}"
       - --public
