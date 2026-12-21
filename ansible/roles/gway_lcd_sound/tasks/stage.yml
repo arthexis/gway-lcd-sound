@@ -1,0 +1,26 @@
+---
+- name: Create installation directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - "{{ gway_lcd_sound_prefix }}"
+    - "{{ (gway_lcd_sound_preflight.stdout | from_json).releases }}"
+    - "{{ gway_lcd_sound_bin_dir }}"
+    - "{{ gway_lcd_sound_unit_dir }}"
+
+- name: Prepare or verify exact committed immutable release
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ role_path }}/../../../scripts/release_preflight.py"
+      - prepare
+      - --source
+      - "{{ gway_lcd_sound_source }}"
+      - --revision
+      - "{{ (gway_lcd_sound_preflight.stdout | from_json).revision }}"
+      - --releases
+      - "{{ (gway_lcd_sound_preflight.stdout | from_json).releases }}"
+  register: gway_lcd_sound_prepared
+  changed_when: gway_lcd_sound_prepared.stdout | trim == 'installed'

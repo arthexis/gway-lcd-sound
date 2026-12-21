@@ -4,11 +4,18 @@ import runpy
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAYBOOK = ROOT / "ansible/playbooks/publish-mcp.yml"
-ROLE = ROOT / "ansible/roles/gway_lcd_sound/tasks/main.yml"
+ROLE_TASKS = ROOT / "ansible/roles/gway_lcd_sound/tasks"
 DEFAULTS = ROOT / "ansible/roles/gway_lcd_sound/defaults/main.yml"
 
 
 CONTRACT = runpy.run_path(str(ROOT / "scripts/release_preflight.py"))
+
+
+def role_source():
+    # Inspect the entire role task surface, not just the static-import dispatcher.
+    # This stays dependency-free; Ansible CI validates the resolved import graph
+    # and executes the complete lifecycle.
+    return "\n".join(path.read_text() for path in sorted(ROLE_TASKS.rglob("*.yml")))
 
 
 def test_mcp_publication_is_opt_in():
@@ -17,7 +24,7 @@ def test_mcp_publication_is_opt_in():
     assert "publish-mcp.yml" not in (ROOT / "deploy.sh").read_text()
     assert "lcd_sound" not in CONTRACT["COMMANDS"]
     assert "lcd_sound" not in CONTRACT["PUBLIC"]
-    assert "publish-mcp.yml" not in ROLE.read_text()
+    assert "publish-mcp.yml" not in role_source()
 
 
 def test_pinned_manifest_and_root_owned_atomic_copy():
@@ -34,7 +41,7 @@ def test_pinned_manifest_and_root_owned_atomic_copy():
 
 
 def test_historical_sound_is_not_replaced():
-    source = ROLE.read_text()
+    source = role_source()
     defaults = DEFAULTS.read_text()
     # Unconditionally managed commands must not claim the legacy names.
     assert not {"sound", "lcd"} & CONTRACT["COMMANDS"].keys()
