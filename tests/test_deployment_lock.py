@@ -88,8 +88,21 @@ class DeploymentLockTests(unittest.TestCase):
         prune = None
         try:
             self.assertEqual(holder.stdout.readline().strip(), "held")
-            prune = subprocess.Popen([sys.executable, str(HELPER.parent / "release_prune.py"),
-                                      "--apply", "--json"], env=self.env,
+            # HOME alone cannot isolate the host's root-owned public sound pin.
+            # Run the real CLI and flock in a sibling with fixture-only endpoints.
+            script = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import release_prune as prune
+system = Path.home() / "mock-system"
+prune.PUBLIC_PLAYER = system / "player"
+prune.PUBLIC_ALIASES = (system / "sound", system / "sound.sh")
+prune.PROMOTER = system / "promoter"
+prune.COORDINATION = system / "receipt"
+raise SystemExit(prune.main(["--apply", "--json"]))
+"""
+            prune = subprocess.Popen([sys.executable, "-c", script, str(HELPER.parent)], env=self.env,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             time.sleep(0.3)
             self.assertIsNone(prune.poll())

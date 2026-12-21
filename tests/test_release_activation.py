@@ -28,6 +28,14 @@ class ActivationTests(unittest.TestCase):
         env = patch.dict(os.environ, {"HOME": str(self.home)})
         env.start()
         self.addCleanup(env.stop)
+        # The simulated installation has no system sound integration. Never
+        # mix a real host's independent pin with this temporary release tree.
+        system = self.home / "mock-system"
+        endpoints = patch.multiple(prune, PUBLIC_PLAYER=system / "player",
+                                   PUBLIC_ALIASES=(system / "sound", system / "sound.sh"),
+                                   PROMOTER=system / "promoter", COORDINATION=system / "receipt")
+        endpoints.start()
+        self.addCleanup(endpoints.stop)
         self.prefix = self.home / ".local/share/gway-lcd-sound"
         self.bin = self.home / ".local/bin"
         self.unit = self.home / ".config/systemd/user"

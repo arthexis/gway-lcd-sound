@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
 import io
@@ -458,9 +459,14 @@ def probe_environment():
 
 
 def probe_help(paths, env):
-    for path in paths:
+    # These local help-only processes share no output or mutable release state.
+    # Bound CPU/memory on the appliance and join both workers before cleanup.
+    def check(path):
         subprocess.run([str(path), "--help"], env=env, check=True,
                        capture_output=True, timeout=15)
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        list(workers.map(check, paths))
 
 
 def probe(target, *, compatibility_verify=False):
