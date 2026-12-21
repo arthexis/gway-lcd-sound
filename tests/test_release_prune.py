@@ -1,5 +1,8 @@
 """Owner-only pruning of immutable releases, no service or data mutation."""
+import hashlib
 import importlib.util
+import json
+import os
 from pathlib import Path
 import tempfile
 import sys
@@ -19,6 +22,19 @@ class ReleasePruneTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name)
         self.root = self.home / ".local/share" / prune.OWNER
+        # Root-managed paths are isolated fixtures; no actual host inspection.
+        system = self.home / "system"
+        system.mkdir()
+        for name, value in {
+            "PUBLIC_PLAYER": system / "sound-player",
+            "PUBLIC_ALIASES": (system / "sound", system / "sound.sh"),
+            "PROMOTER": system / "promoter",
+            "COORDINATION": system / "receipt",
+            "trusted_root_entry": lambda path: prune.entry(path),
+        }.items():
+            mock = patch.object(prune, name, value)
+            mock.start()
+            self.addCleanup(mock.stop)
         self.releases = self.root / "releases"
         self.releases.mkdir(parents=True)
         n = 40 if prune.OWNER == "gway-rfid" else 12
@@ -70,6 +86,95 @@ class ReleasePruneTests(unittest.TestCase):
         self.assertEqual(report["deleted"], [])
         self.assertTrue(outside.exists())
         self.assertTrue((self.releases / self.old).exists())
+
+
+    def pin(self, name):
+        source = self.releases / name / "scripts/gway/sound.sh"
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text("#!/bin/sh\nexit 0\n")
+        source.chmod(0o755)
+        prune.PUBLIC_PLAYER.symlink_to(source)
+        for path in prune.PUBLIC_ALIASES:
+            path.symlink_to(prune.PUBLIC_PLAYER)
+        return source
+
+    def attest(self):
+        helper = prune.PROTOCOL + b"\n"
+        prune.PROMOTER.write_bytes(helper)
+        prune.COORDINATION.write_text(json.dumps(
+            {"schema": 1, "helper_sha256": hashlib.sha256(helper).hexdigest()}))
+
+    def test_independent_pin_is_preserved_across_upgrades_and_rollback(self):
+        pinned = self.pin(self.old)
+        other = self.releases / ("d" * 12)
+        other.mkdir()
+        self.attest()
+        report = prune.inventory(self.root)
+        self.assertEqual(report["status"], "candidates_ready", report)
+        self.assertIn("public-sound", next(item["reasons"] for item in report["protected"]
+                                           if item["name"] == self.old))
+        result = prune.execute(self.root)
+        self.assertEqual(result["deleted"], [other.name], result)
+        self.assertTrue(pinned.exists())
+        self.assertEqual(prune.execute(self.root)["deleted"], [])
+
+    def test_legacy_helper_blocks_even_before_pin_exists_and_receipt_must_match(self):
+        prune.PROMOTER.write_text("# legacy helper")
+        self.assertEqual(prune.execute(self.root)["deleted"], [])
+        self.attest()
+        prune.PROMOTER.write_bytes(prune.PROMOTER.read_bytes() + b"# changed")
+        self.assertEqual(prune.execute(self.root)["deleted"], [])
+        self.assertTrue((self.releases / self.old).exists())
+
+    def test_unattested_pin_and_dangling_pin_block(self):
+        source = self.pin(self.old)
+        self.assertEqual(prune.execute(self.root)["deleted"], [])
+        self.attest()
+        source.unlink()
+        self.assertEqual(prune.execute(self.root)["deleted"], [])
+
+    def test_mixed_legacy_pointers_and_prefix_alias_not_removed(self):
+        historical = self.releases / (self.active + "d" * 28)
+        historical.mkdir()
+        (self.root / "current").unlink()
+        (self.root / "current").symlink_to(historical)
+        result = prune.execute(self.root)
+        self.assertEqual(result["deleted"], [self.old], result)
+        self.assertTrue(historical.exists())
+        self.assertTrue((self.releases / self.active).exists())
+
+    def test_pending_restart_or_missing_previous_refuses_deletion(self):
+        marker = self.root / "renderer-restart.pending"
+        marker.touch()
+        self.assertEqual(prune.execute(self.root)["deleted"], [])
+        marker.unlink()
+        (self.root / "previous").unlink()
+        self.assertEqual(prune.execute(self.root)["deleted"], [])
+        self.assertTrue((self.releases / self.old).exists())
+
+    def test_pointer_chain_and_duplicate_pointer_are_ambiguous(self):
+        (self.root / "previous").unlink()
+        (self.root / "previous").symlink_to(self.root / "current")
+        self.assertEqual(prune.execute(self.root)["deleted"], [])
+        (self.root / "previous").unlink()
+        (self.root / "previous").symlink_to(self.releases / self.active)
+        self.assertEqual(prune.execute(self.root)["deleted"], [])
+
+    def test_preserved_owner_public_link_pins_old_release(self):
+        source = self.releases / self.old / "marker"
+        alias = self.home / ".local/bin/sound"
+        alias.parent.mkdir(parents=True)
+        alias.symlink_to(source)
+        report = prune.execute(self.root)
+        self.assertEqual(report["status"], "completed", report)
+        self.assertEqual(report["deleted"], [])
+        self.assertTrue(alias.exists())
+
+    def test_unknown_staging_directory_blocks_apply_without_removal(self):
+        stage = self.releases / ".staging-interrupted"
+        stage.mkdir()
+        self.assertEqual(prune.execute(self.root)["deleted"], [])
+        self.assertTrue(stage.exists())
 
 
 if __name__ == "__main__":

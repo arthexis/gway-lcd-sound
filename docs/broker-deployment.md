@@ -76,17 +76,16 @@ Keep the short local directory format in this change. The activation/rollback
 reader already accepts historical 12-to-40 hexadecimal names; MCP has a
 separate full-SHA root and must never be pruned as local payload. The Remote
 privileged sound promoter still resolves `releases/<sha[:12]>/scripts/gway/sound.sh`
-and recognizes only 12-character promotion pins. Local prune currently blocks
-unrecognized names and protects current/previous; changing the writer without
-those consumers would risk a broken system-wide sound link and blocked
-retention.
-
-P2.3 must first reconcile external pins and all protected pointers, including
-mixed historical names, then coordinate the full-SHA writer and consumers with
-GWay Remote. Validate both formats and the exact full commit before cutover;
+and recognizes only 12-character promotion pins. P2.3 retention uses the
+historical pointer reader, preserves long names and ambiguous aliases, and
+protects independently pinned public sound targets. Hosts with the privileged
+promoter require explicit root-owned coordination attestation before apply
+(see [retention contract](deployment-ownership.md#retention-and-public-sound-promotion-p23)).
+The full-SHA writer and consumers must still be coordinated with GWay Remote.
+Validate both formats and the exact full commit before cutover;
 retain the old release/pin while referenced. Do not rename, rewrite or delete
 historical directories to perform the migration. No automatic local or MCP
-pruning, migration, privilege changes or root manifest policy changes in P2.2.
+pruning, migration, privilege changes or root manifest policy changes.
 
 ## Interrupted activation
 

@@ -65,17 +65,46 @@ Source findings from GWay Remote at
   event-sound configuration can target the public system player. Deploying the
   payload is not authorization to register a hook or change its player choice.
 
-## Follow-up: pin lifetime and hardware acceptance
+## Retention and public sound promotion (P2.3)
 
 Remote promotion links the root libexec player to an **exact release**, not to
-`current`. A local upgrade can move `current` and `previous` without a new
-privileged promotion. The current pruning policy protects those two pointers,
-not that independent pin. P2.3 must account for the external pinned release
-and coordinate promotion with deletion under an appropriate shared transaction
-boundary with GWay Remote (#1125). Until that is implemented, do not apply
-pruning on a host with an unverified external pin; dry-run is not proof a
-candidate is unreferenced. No retention behavior or privileged mechanism is
-changed in P1.3.
+`current`. A local upgrade or rollback may move both local pointers without
+moving this independent pin. Prune preserves that release, current, previous,
+known owner command/unit/man links, historical hexadecimal names (13–40
+characters) and short directories with an ambiguous historical prefix.
+Unrecognized entries, unsafe/dangling references, an activation journal, a
+pending renderer restart, or candidates with no established previous pointer
+block apply. The first install with only its active release has nothing to prune.
+Prune still never touches the MCP publication root, broker checkouts, services,
+credentials or data. Installation/rollback never deletes an old release.
+
+**Remote coordination:** all promotions must validate and publish under the
+same owner's exclusive `~/.local/state/gway-lcd-sound/deploy.lock` used by prune
+and the two local install paths. GWay Remote (#1125, companion PR arthexis/gway-remote#1138) owns the privileged helper.
+A legacy helper can validate a release and publish it after prune's final
+inventory, so inspecting a pin or the new helper alone is insufficient.
+When the helper or an independent public sound pin exists, apply is blocked
+unless the fixed root-owned helper advertises the owner-flock protocol and a
+root-owned receipt matches its SHA-256. Dry-run reports the pin and the blocker.
+A missing, changed, untrusted or malformed receipt is never permission to delete.
+
+After deploying the coordinated helper **and separately confirming all legacy
+promotion processes have exited** (for example, during an authorized maintenance
+window with a quiescent runner), an administrator may provision
+`/etc/gway-lcd-sound/retention-lock-v1.json` as a root-owned regular file with
+mode 0644 in root-owned, non-group/world-writable directories. Its exact format:
+
+```json
+{"schema": 1, "helper_sha256": "<sha256 of /usr/local/sbin/gway-promote-sound>"}
+```
+
+Do not attest a legacy helper, create the receipt automatically, or copy a
+receipt from another installation without verifying the installed executable
+and quiescence. Repeat the maintenance verification and update the receipt if
+the helper changes. Do not upgrade/downgrade or remove the promoter/receipt
+concurrently with pruning; administrator changes to those paths are outside
+the owner lock. No new sudo operation or grant is required. Normal install
+does not provision the receipt or run prune.
 
 Host acceptance remains separate: inspect real command targets, existing unit
 definitions and owner, state of renderer/observer/monitor, hook registration
