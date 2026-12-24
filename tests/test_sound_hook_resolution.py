@@ -26,6 +26,10 @@ class SoundHookResolutionTests(unittest.TestCase):
         self.sound = release / "sound.sh"
         self.calls = self.root / "calls"
         self.state = self.root / "state"
+        self.journal = self.root / "journal"
+        logger = bin_dir / "logger"
+        logger.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$JOURNAL_LOG"\n')
+        logger.chmod(0o755)
         self.env = {
             **os.environ,
             "CODEX_SOUND_HOOK_STATE_DIR": str(self.state),
@@ -34,6 +38,8 @@ class SoundHookResolutionTests(unittest.TestCase):
             "CODEX_SOUND_HOOKS_DISABLED": "0",
             "CODEX_SOUND_HOOK_LOCK_WAIT": "0",
             "SOUND_SPY": str(self.calls),
+            "JOURNAL_LOG": str(self.journal),
+            "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
         }
         self.env.pop("CODEX_SOUND_HOOK_SOUND_BIN", None)
 
@@ -49,11 +55,12 @@ class SoundHookResolutionTests(unittest.TestCase):
             env=self.env, capture_output=True, text=True, timeout=10,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        return (self.state / "events.log").read_text()
+        self.assertFalse((self.state / "events.log").exists())
+        return self.journal.read_text() if self.journal.exists() else ""
 
     def test_release_owned_sound_resolves_through_installed_hook_symlink(self):
         self.stub(self.sound, "release")
-        self.assertIn("playback=ok", self.invoke())
+        self.assertEqual(self.invoke(), "")
         self.assertEqual(self.calls.read_text(), "release ok --volume 0.21\n")
 
     def test_explicit_override_takes_precedence(self):
@@ -61,7 +68,7 @@ class SoundHookResolutionTests(unittest.TestCase):
         override = self.root / "custom-sound"
         self.stub(override, "override")
         self.env["CODEX_SOUND_HOOK_SOUND_BIN"] = str(override)
-        self.assertIn("playback=ok", self.invoke())
+        self.assertEqual(self.invoke(), "")
         self.assertEqual(self.calls.read_text(), "override ok --volume 0.21\n")
 
     def test_missing_release_command_is_logged_and_nonfatal(self):
@@ -81,5 +88,5 @@ class SoundHookResolutionTests(unittest.TestCase):
     def test_disabled_hook_still_skips_playback(self):
         self.stub(self.sound, "release")
         self.env["CODEX_SOUND_HOOKS_DISABLED"] = "1"
-        self.assertIn("skipped=env-disabled", self.invoke())
+        self.assertEqual(self.invoke(), "")
         self.assertFalse(self.calls.exists())
