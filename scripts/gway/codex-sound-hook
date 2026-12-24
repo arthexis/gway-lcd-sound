@@ -5,32 +5,51 @@ event="${1:-unknown}"
 sound="${2:-ok}"
 state_dir="${CODEX_SOUND_HOOK_STATE_DIR:-/home/arthe/.local/state/codex-sound-hooks}"
 silent_file="$state_dir/silent"
-log_file="$state_dir/events.log"
 lock_file="$state_dir/play.lock"
 volume="${CODEX_SOUND_HOOK_VOLUME:-0.21}"
 play_timeout="${CODEX_SOUND_HOOK_TIMEOUT:-12}"
 lock_wait="${CODEX_SOUND_HOOK_LOCK_WAIT:-5}"
 
-mkdir -p "$state_dir" 2>/dev/null || true
+# Routine hook traffic is deliberately silent. Real failures use the host's
+# error-only journal retention policy; never create a second persistent log.
+report_failure() {
+  local rc="$1" reason="$2" safe_event="$event" safe_sound="$sound" message
+  [[ "$safe_event" =~ ^[A-Za-z0-9_.:-]{1,64}$ ]] || safe_event=unknown
+  [[ "$safe_sound" =~ ^[A-Za-z0-9_.:-]{1,64}$ ]] || safe_sound=unknown
+  printf -v message 'event=%s sound=%s playback=failed rc=%s reason=%s' \
+    "$safe_event" "$safe_sound" "$rc" "$reason"
+  if ! command -v logger >/dev/null 2>&1 ||
+     ! logger --priority user.err --tag codex-sound-hook -- "$message" >/dev/null 2>&1; then
+    printf '%s\n' "$message" >&2
+  fi
+}
 
 case "${CODEX_SOUND_HOOKS_DISABLED:-${CODEX_SOUND_HOOK_DISABLED:-0}}" in
   1|true|TRUE|yes|YES|on|ON)
-    printf '%s event=%s sound=%s skipped=env-disabled\n' "$(date --iso-8601=seconds 2>/dev/null || date)" "$event" "$sound" >>"$log_file" 2>/dev/null || true
     exit 0
     ;;
 esac
 
 if [[ -e "$silent_file" ]]; then
-  printf '%s event=%s sound=%s skipped=silent\n' "$(date --iso-8601=seconds 2>/dev/null || date)" "$event" "$sound" >>"$log_file" 2>/dev/null || true
   exit 0
 fi
 
-printf '%s event=%s sound=%s volume=%s start\n' "$(date --iso-8601=seconds 2>/dev/null || date)" "$event" "$sound" "$volume" >>"$log_file" 2>/dev/null || true
+if ! mkdir -p "$state_dir" 2>/dev/null; then
+  report_failure 1 state-directory-unavailable
+  exit 0
+fi
 
-exec 9>"$lock_file" 2>/dev/null || true
+if ! { exec 9>>"$lock_file"; } 2>/dev/null; then
+  report_failure 1 playback-lock-unavailable
+  exit 0
+fi
 if command -v flock >/dev/null 2>&1; then
-  if ! flock -w "$lock_wait" 9; then
-    printf '%s event=%s sound=%s skipped=playback-busy\n' "$(date --iso-8601=seconds 2>/dev/null || date)" "$event" "$sound" >>"$log_file" 2>/dev/null || true
+  if flock -E 75 -w "$lock_wait" 9; then
+    :
+  else
+    rc=$?
+    # A competing playback is ordinary operation; a broken lock is not.
+    [[ "$rc" == 75 ]] || report_failure "$rc" playback-lock-failed
     exit 0
   fi
 fi
@@ -47,16 +66,15 @@ else
 fi
 
 if [[ -x "$sound_bin" ]]; then
-  if timeout "$play_timeout" "$sound_bin" "$sound" --volume "$volume" >>"$log_file" 2>&1; then
-    printf '%s event=%s sound=%s playback=ok timeout=%s\n' "$(date --iso-8601=seconds 2>/dev/null || date)" "$event" "$sound" "$play_timeout" >>"$log_file" 2>/dev/null || true
+  if timeout "$play_timeout" "$sound_bin" "$sound" --volume "$volume" >/dev/null 2>&1; then
+    :
   else
     rc=$?
-    printf '%s event=%s sound=%s playback=failed rc=%s timeout=%s\n' "$(date --iso-8601=seconds 2>/dev/null || date)" "$event" "$sound" "$rc" "$play_timeout" >>"$log_file" 2>/dev/null || true
+    report_failure "$rc" playback-command-failed
   fi
 else
   # Preserve best-effort hook semantics, but do not report a silent no-op.
-  printf '%s event=%s sound=%s playback=failed rc=127 reason=executable-unavailable\n' "$(date --iso-8601=seconds 2>/dev/null || date)" "$event" "$sound" >>"$log_file" 2>/dev/null || true
+  report_failure 127 executable-unavailable
 fi
 
-printf '%s event=%s sound=%s done\n' "$(date --iso-8601=seconds 2>/dev/null || date)" "$event" "$sound" >>"$log_file" 2>/dev/null || true
 exit 0

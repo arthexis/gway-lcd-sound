@@ -71,4 +71,5 @@ def test_sound_lock_contention_is_nonfatal(audio_harness):
         result = invoke("actions-job-start", "busy")
         assert result.returncode == 0
         assert not playback.exists()
-        assert "skipped=playback-busy" in (state / "events.log").read_text()
+        assert not (state / "events.log").exists()
+        assert not (state.parent / "journal.txt").exists()

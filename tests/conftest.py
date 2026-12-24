@@ -66,14 +66,26 @@ def audio_harness(tmp_path):
     """Real shell entry point with an injectable, non-playing sound executable."""
     playback = tmp_path / "playback.txt"
     sound = tmp_path / "sound"
-    sound.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$PLAYBACK_LOG"\nexit "${FAKE_SOUND_EXIT:-0}"\n')
+    sound.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$PLAYBACK_LOG"\nprintf "routine sound output\\n"\nif [ "${FAKE_SOUND_SLEEP:-0}" != 0 ]; then sleep "$FAKE_SOUND_SLEEP"; fi\nexit "${FAKE_SOUND_EXIT:-0}"\n')
     sound.chmod(0o755)
     state = tmp_path / "sound-state"
+    journal = tmp_path / "journal.txt"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    logger = bin_dir / "logger"
+    logger.write_text(
+        '#!/bin/sh\n'
+        '[ "${FAKE_LOGGER_EXIT:-0}" = 0 ] || exit "$FAKE_LOGGER_EXIT"\n'
+        'printf "%s\\n" "$*" >> "$JOURNAL_LOG"\n'
+    )
+    logger.chmod(0o755)
     env = {
         **os.environ,
         "CODEX_SOUND_HOOK_STATE_DIR": str(state),
         "CODEX_SOUND_HOOK_SOUND_BIN": str(sound),
         "PLAYBACK_LOG": str(playback),
+        "JOURNAL_LOG": str(journal),
+        "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
         "CODEX_SOUND_HOOK_LOCK_WAIT": "0",
         "CODEX_SOUND_HOOK_TIMEOUT": "2",
     }
