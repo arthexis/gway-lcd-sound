@@ -60,8 +60,7 @@ class RepeatAndMuteTests(unittest.TestCase):
                 result = self.invoke("notice", "--backend", backend, "--repeat", "3",
                                      "--pause", "0")
                 self.assertEqual(result.returncode, 0, result.stderr)
-        log = (Path(self.temp.name) / "backend.log").read_text()
-        self.assertIn("skipped=muted", log)
+        self.assertFalse((Path(self.temp.name) / "backend.log").exists())
 
     def test_legacy_silent_does_not_survive_as_effective_mute(self):
         (self.hook / "silent").touch()
@@ -78,7 +77,7 @@ class RepeatAndMuteTests(unittest.TestCase):
                              "--backend", "audio", "--repeat", "2")
         self.assertEqual(result.returncode, 0, result.stderr)
         log = Path(self.temp.name) / "backend.log"
-        self.assertIn("skipped=muted", log.read_text())
+        self.assertFalse(log.exists())
 
     def test_mute_does_not_suppress_readonly_dry_run(self):
         self.mute.touch()

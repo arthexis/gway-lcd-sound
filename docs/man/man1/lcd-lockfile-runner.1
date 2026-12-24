@@ -33,22 +33,24 @@ Render one frame and exit.
 Print the selected frame instead of writing hardware or fallback state.
 .SH FILES
 .TP
-.I /home/arthe/.local/state/lcd-lockfile-runner/lcd-screen.txt
-Latest rendered frame.
+.I /run/user/UID/lcd-lockfile-runner/lcd-screen.txt
+Latest attempted frame, volatile (UID is the LCD service user).
 .TP
-.I /home/arthe/.local/state/lcd-lockfile-runner/lcd-current.json
+.I /run/user/UID/lcd-lockfile-runner/lcd-current.json
 Last confirmed hardware write, including the display source and origin. The
 event-sound monitor uses this record to distinguish external takeovers from
-normal rotation without reacting to scroll updates.
+normal rotation without reacting to scroll updates. The record is volatile and is
+not presented as current after a reboot.
 .TP
 .I /home/arthe/.local/state/lcd-lockfile-runner/lcd-history.ndjson
-Rendered frame-transition history. Repeated render-loop writes of an unchanged
-frame are not recorded. The journal is capped at 2 MiB; once over that size,
-the runner atomically retains its newest 10,000 entries. Run
+Historical rendered-frame log, preserved but never automatically appended to
+or compacted. For a separately approved maintenance operation run
 .B lcd-lockfile-runner --compact-history
 to trim an existing oversized journal without accessing the I2C bus.
 .TP
 .I /home/arthe/.local/state/lcd-lockfile-runner/lcd-lockfile-runner.log
-Runner log.
+Historical runner log. New classified failures use the general journal with
+error priority and repeated identical diagnostics are bounded; normal
+operations do not append file logs.
 .SH SEE ALSO
 .BR lcd-system-info-publisher (1)

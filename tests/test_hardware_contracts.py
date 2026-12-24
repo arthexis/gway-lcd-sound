@@ -31,7 +31,7 @@ def test_fake_lcd_records_exact_padded_rows(tmp_path, monkeypatch, lcd_module, f
     assert (tmp_path / "lcd-current.json").read_text().count('"source": "runner"') == 1
 
 
-def test_history_records_frame_transitions_only(tmp_path, monkeypatch, lcd_module, fake_lcd):
+def test_normal_frame_transitions_do_not_append_historical_log(tmp_path, monkeypatch, lcd_module, fake_lcd):
     monkeypatch.setattr(lcd_module, "STATE_DIR", tmp_path)
     monkeypatch.setattr(lcd_module, "WORK_FILE", tmp_path / "lcd-screen.txt")
     monkeypatch.setattr(lcd_module, "HISTORY_FILE", tmp_path / "lcd-history.ndjson")
@@ -39,11 +39,16 @@ def test_history_records_frame_transitions_only(tmp_path, monkeypatch, lcd_modul
     runner = lcd_module.Runner(argparse.Namespace(lock_dir=[str(tmp_path)], no_hardware=True))
     runner.lcd = fake_lcd
 
+    history = tmp_path / "lcd-history.ndjson"
+    history.write_text("historical evidence\n")
+    before = history.stat().st_mtime_ns
     runner.write_frame("same", "frame", "script")
     runner.write_frame("same", "frame", "script")
     runner.write_frame("next", "frame", "script")
 
-    assert len((tmp_path / "lcd-history.ndjson").read_text().splitlines()) == 2
+    assert history.read_text() == "historical evidence\n"
+    assert history.stat().st_mtime_ns == before
+    assert "next" in (tmp_path / "lcd-current.json").read_text()
 
 
 def test_compact_history_retains_newest_entries(tmp_path, lcd_module):

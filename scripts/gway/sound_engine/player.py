@@ -26,14 +26,18 @@ def play_pattern(name, *, pin, volume, backend, device, dry_run=False, pattern=N
             play_audio_pattern(name, pattern, volume=volume, device=device)
             return
         except Exception as exc:
-            log_backend(f"sound={name} backend=audio failed={exc!r}")
+            log_backend("audio playback failed", fault_code="audio-playback-failed")
             raise
     # Button feedback is opportunistic: never wait behind an alert.
     with alert_playback(timeout=0 if name in ("button", "button-long", "button-cancel") else 10):
         if playback_muted():
             return
         mark_noise_alarm_suppressed(name, backend, pattern)
-        directory = play_gpio_pattern(pattern, pin=pin, volume=volume)
+        try:
+            directory = play_gpio_pattern(pattern, pin=pin, volume=volume)
+        except Exception:
+            log_backend("GPIO playback failed", fault_code="gpio-playback-failed")
+            raise
     log_backend(f"sound={name} backend=gpio pin={pin} cwd={directory} ok")
 
 

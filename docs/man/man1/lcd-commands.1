@@ -98,7 +98,7 @@ systemctl --user status lcd-system-info-publisher.timer --no-pager
 Inspect the fallback current-screen file:
 .PP
 .nf
-cat /home/arthe/.local/state/lcd-lockfile-runner/lcd-screen.txt
+cat /run/user/$(id -u)/lcd-lockfile-runner/lcd-screen.txt
 .fi
 .SH CURRENT ROTATION
 The current system-info rotation includes host, network, Wi-Fi, health, disk,
