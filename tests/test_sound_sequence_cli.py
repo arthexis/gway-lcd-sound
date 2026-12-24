@@ -54,4 +54,4 @@ def test_muted_sequence_is_silent_and_does_not_write_db(tmp_path):
                             capture_output=True, text=True, timeout=10, env=env)
     assert result.returncode == 0, result.stderr
     assert not (tmp_path / "unused.sqlite3").exists()
-    assert "skipped=muted" in (tmp_path / "backend.log").read_text()
+    assert not (tmp_path / "backend.log").exists()

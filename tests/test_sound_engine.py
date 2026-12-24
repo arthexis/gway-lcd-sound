@@ -59,11 +59,12 @@ def test_sound_alias_and_usb_classification():
 
 
 def test_state_write_is_atomic_and_recoverable(tmp_path, monkeypatch):
-    monkeypatch.setattr(state, "STATE_DIR", tmp_path)
-    monkeypatch.setattr(state, "STATE_FILE", tmp_path / "state.json")
+    runtime = tmp_path / "runtime"
+    monkeypatch.setattr(state, "STATE_DIR", runtime)
+    monkeypatch.setattr(state, "STATE_FILE", runtime / "state.json")
     state.save_state({"runtime": {"last_thermal_level": "warm"}})
-    assert '"warm"' in (tmp_path / "state.json").read_text()
-    assert not list(tmp_path.glob("*.tmp"))
+    assert '"warm"' in (runtime / "state.json").read_text()
+    assert not list(runtime.glob("*.tmp"))
 
 
 def test_external_lcd_takeover_emits_once_without_rotation_noise(monkeypatch):

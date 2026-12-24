@@ -32,6 +32,7 @@ from lcd_engine.reports import current_payload as reports_payload
 from lcd_engine.notifications import (
     MAINTENANCE_INTERVAL, backup_directory, current_payload as notice_payload, prune_expired,
 )
+from sound_engine.fault_journal import fault, runtime_directory, write_runtime_text
 from lcd_engine.undervoltage import Incident, read_active, display_time
 from lcd_engine.voice import read_voice
 from lcd_engine.agentops import AgentConsole, START as VOICE_START, STOP as VOICE_STOP
@@ -57,9 +58,10 @@ ROWS = 2
 DEFAULT_LOCK_DIRS = (Path.home() / ".local" / "state" / "lcd-lockfiles",)
 STATE_DIR = Path.home() / ".local" / "state" / "lcd-lockfile-runner"
 LOG_FILE = STATE_DIR / "lcd-lockfile-runner.log"
-WORK_FILE = STATE_DIR / "lcd-screen.txt"
-HISTORY_FILE = STATE_DIR / "lcd-history.ndjson"
-CURRENT_FRAME_FILE = STATE_DIR / "lcd-current.json"
+RUNTIME_STATE_DIR = runtime_directory("lcd-lockfile-runner")
+WORK_FILE = RUNTIME_STATE_DIR / "lcd-screen.txt"
+HISTORY_FILE = STATE_DIR / "lcd-history.ndjson"  # historical, explicit compaction only
+CURRENT_FRAME_FILE = RUNTIME_STATE_DIR / "lcd-current.json"
 
 # History is for operator review, not a high-rate trace of the render loop.
 # Retain transitions only, and bound the on-disk journal if a producer emits
@@ -77,14 +79,8 @@ EVENT_INTERRUPT = False
 
 
 def log(message: str, **fields: object) -> None:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "ts": datetime.now(timezone.utc).isoformat(),
-        "message": message,
-        **fields,
-    }
-    with LOG_FILE.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(payload, sort_keys=True) + "\n")
+    if message.endswith("-failed") or message.endswith("-unavailable"):
+        fault("gway-lcd-runner", message)
 
 
 def now_utc() -> datetime:
@@ -230,7 +226,6 @@ class Runner:
         self.lcd = None
         self.bus = None
         self.last_hardware_attempt = 0.0
-        self.last_history_frame: tuple[str, str, str] | None = None
         self.undervoltage = Incident(STATE_DIR / 'undervoltage.json')
         self.interactive: Broker | None = None
         self.dismissed = deque(maxlen=256)
@@ -474,25 +469,10 @@ class Runner:
         row1 = line1[:COLUMNS].ljust(COLUMNS)
         row2 = line2[:COLUMNS].ljust(COLUMNS)
         if label != "notice-backup":
-            WORK_FILE.parent.mkdir(parents=True, exist_ok=True)
-            WORK_FILE.write_text(f"{row1}\n{row2}\n", encoding="utf-8")
-            history_frame = (row1, row2, label)
-            if history_frame != self.last_history_frame:
-                with HISTORY_FILE.open("a", encoding="utf-8") as handle:
-                    handle.write(
-                        json.dumps(
-                            {
-                                "ts": datetime.now(timezone.utc).isoformat(),
-                                "line1": row1,
-                                "line2": row2,
-                                "label": label,
-                            },
-                            sort_keys=True,
-                        )
-                        + "\n"
-                    )
-                self.last_history_frame = history_frame
-                compact_history(HISTORY_FILE)
+            try:
+                write_runtime_text(WORK_FILE, f"{row1}\n{row2}\n")
+            except OSError:
+                log("volatile-frame-unavailable")
         self.ensure_lcd()
         if self.lcd is None:
             return False
@@ -517,12 +497,10 @@ class Runner:
                 frame["generation"] = generation
             if voice_dots is not None:
                 frame["voice_dots"] = voice_dots
-            temp = CURRENT_FRAME_FILE.with_suffix(f".{os.getpid()}.tmp")
             try:
-                temp.write_text(json.dumps(frame, sort_keys=True) + "\n", encoding="utf-8")
-                os.replace(temp, CURRENT_FRAME_FILE)
-            finally:
-                temp.unlink(missing_ok=True)
+                write_runtime_text(CURRENT_FRAME_FILE, json.dumps(frame, sort_keys=True) + "\n")
+            except OSError:
+                log("volatile-frame-unavailable")
             return True
         except Exception as exc:
             log("lcd-write-failed", error=str(exc), label=label)

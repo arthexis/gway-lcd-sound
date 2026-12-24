@@ -45,15 +45,15 @@ def play(event: str, sound: str, detail: str = "", *, dry_run: bool = False) -> 
     payload: dict[str, Any] = {"event_name": event, "sound": sound, "detail": detail}
     if requested_sound != sound:
         payload["requested_sound"] = requested_sound
-    log("play", **payload)
     if dry_run:
         print(f"sound {event} {sound} {detail}".rstrip(), flush=True)
         return
+    log("play", **payload)
     if not SOUND_HOOK.exists():
         log("play-skipped", reason="missing-sound", event_name=event, sound=sound)
         return
     env = os.environ.copy()
-    subprocess.run(
+    result = subprocess.run(
         [str(SOUND_HOOK), "--event", requested_sound, "--source", "gway-monitor", "--volume", VOLUME],
         check=False,
         stdout=subprocess.DEVNULL,
@@ -61,5 +61,7 @@ def play(event: str, sound: str, detail: str = "", *, dry_run: bool = False) -> 
         timeout=5,
         env=env,
     )
+    if result.returncode != 0:
+        log("play-failed", event_name=event)
 
 

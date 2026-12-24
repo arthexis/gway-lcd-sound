@@ -6,6 +6,7 @@ import time
 from datetime import datetime, timezone
 
 from . import mute as sound_mute
+from .fault_journal import fault
 
 def default_pin():
     return int(os.environ.get("NODE_SOUND_GPIO_PIN") or os.environ.get("GWAY_SOUND_GPIO_PIN", "18"))
@@ -55,15 +56,10 @@ def clamp(value, lower, upper):
     return max(lower, min(upper, value))
 
 
-def log_backend(message):
-    try:
-        path = backend_log()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        stamp = datetime.now().astimezone().isoformat(timespec="seconds")
-        with open(path, "a", encoding="utf-8") as handle:
-            handle.write(f"{stamp} {message}\n")
-    except Exception:
-        pass
+def log_backend(message, *, fault_code=None):
+    """Normal backend messages are intentionally silent; report classified faults."""
+    if fault_code is not None:
+        fault("gway-sound-backend", fault_code)
 
 
 def pattern_seconds(pattern):
@@ -96,7 +92,7 @@ def mark_noise_alarm_suppressed(name, backend, pattern):
             handle.write("\n")
         os.replace(tmp_path, path)
     except Exception as exc:
-        log_backend(f"sound={name} noise_alarm_suppress_marker_failed={exc!r}")
+        log_backend("noise alarm suppression marker failed", fault_code="noise-marker-failed")
 
 
 def gpio_muted():
