@@ -141,6 +141,8 @@ def event_for(device, args, node, *, origin=None, request_id=None, now=None):
                 raise ValueError("invalid notification arguments")
             from lcd_engine.notifications import parse_notice
             arguments = {"notice": parse_notice(args[1])}
+            if arguments["notice"]["system"] == "backup":
+                raise ValueError("backup notices are local only")
         else:
             if len(args) != 1:
                 raise ValueError("unexpected LCD arguments")

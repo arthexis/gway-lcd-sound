@@ -247,3 +247,76 @@ def test_periodic_opt_in_cutoff_leaves_historical_records_intact(tmp_path):
     assert prune_expired([tmp_path], now=NOW + timedelta(seconds=20),
                          since=NOW + timedelta(seconds=10)) == 1
     assert historic.exists() and not newer.exists()
+
+
+def backup(phase="check", state="active", **fields):
+    subject = dict(type="service", name="gway-box", phase=phase,
+                   elapsed_seconds=1500, done_bytes=None, total_bytes=None)
+    subject.update(fields)
+    return agent(system="backup", subject=subject, episode_id="a"*32,
+                 state=state, severity="error" if state in ("failed", "interrupted") else "important",
+                 reason_code="BACKUP_" + phase.upper(), expires_in=30)
+
+
+def test_backup_transfer_terminal_and_preemption(tmp_path):
+    active = backup(done_bytes=18_000_000_000, total_bytes=78_000_000_000)
+    assert render(active)[1] == ("CHECK 23%", "18G/78G 00:25")
+    assert render(backup("copy"))[1][0] == "COPY ..."
+    assert render(backup(done_bytes=10, total_bytes=10))[1][0] == "CHECK 99%"
+    path = store_notice(tmp_path, active, now=NOW)
+    later = NOW + timedelta(seconds=20)
+    assert store_notice(tmp_path, backup("offline"), now=later) == path
+    assert current_payload([tmp_path], now=NOW+timedelta(seconds=31)).label == "notice-backup"
+    terminal = backup("verified", "completed")
+    assert store_notice(tmp_path, terminal, now=later) == path
+    store_notice(tmp_path, active, now=later+timedelta(seconds=1))
+    assert current_payload([tmp_path], now=later).line2 == "VERIFIED 100%"
+    store_notice(tmp_path, fleet(expires_in=5), now=later)
+    assert current_payload([tmp_path], now=later).label == "notice-critical"
+    assert current_payload([tmp_path], now=later+timedelta(seconds=30)) is None
+
+
+@pytest.mark.parametrize("item", [
+    backup("verified"), backup("copy", "completed"), backup("private"),
+    backup(done_bytes=True, total_bytes=1), backup(done_bytes=9, total_bytes=8),
+    backup("database", done_bytes=2, total_bytes=2), backup(path="/private"),
+    backup(elapsed_seconds=-1), dict(backup(), target_node="other"),
+])
+def test_invalid_backup(item):
+    with pytest.raises(ValueError):
+        valid_notice(item)
+
+
+def test_backup_volatile_cli_and_no_durable_frame(tmp_path, monkeypatch):
+    import lcd_control
+    import lcd_lockfile_runner as runner
+    from lcd_engine import notifications
+    from unittest.mock import Mock
+    root = tmp_path / "ram"
+    monkeypatch.setattr(notifications, "backup_directory", lambda: root)
+    monkeypatch.setenv("GWAY_LCD_LOCK_DIR", str(tmp_path / "persistent"))
+    assert lcd_control.main(["notice", json.dumps(backup())]) == 0
+    payload = current_payload([root])
+    owner = runner.Runner.__new__(runner.Runner)
+    owner.ensure_lcd = Mock()
+    owner.lcd = Mock()
+    for name in ("WORK_FILE", "CURRENT_FRAME_FILE", "HISTORY_FILE"):
+        monkeypatch.setattr(runner, name, tmp_path / "persistent" / name)
+    assert owner.write_frame(payload.line1, payload.line2, payload.label)
+    owner.lcd.write_frame.assert_called_once()
+    assert not (tmp_path / "persistent").exists()
+    warning = Mock()
+    choice = Mock(payload=payload)
+    assert runner.select_display(choice, warning=warning, voice_active=False,
+                                 urgent=False, app=None)[0] is warning
+
+
+def test_backup_mapping_upgrade(tmp_path):
+    from sound_engine.event_store import event_session, resolve_event
+    path = str(tmp_path / "events.sqlite3")
+    with event_session(path) as db:
+        db.execute("UPDATE events SET sound='notice' WHERE source='gway-box' AND event='backup-started'")
+        db.execute("DELETE FROM events WHERE source='gway-box' AND event='backup-failed'")
+    with event_session(path) as db:
+        assert [resolve_event("gway-box", "backup-" + event, db)["sound"]
+                for event in ("started", "completed", "failed")] == ["notice", "ok", "warning"]

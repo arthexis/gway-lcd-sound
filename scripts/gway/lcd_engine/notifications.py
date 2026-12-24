@@ -36,7 +36,13 @@ SERVICE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}\Z")
 EPISODE = re.compile(r"[A-Za-z0-9:_-]{1,80}\Z")
 REASON = re.compile(r"[A-Z][A-Z0-9_]{0,31}\Z")
 
+BACKUP_PHASES = {"prepare": "PREP", "capture": "CAPTURE", "database": "DB SNAP",
+                 "assemble": "ASSEMBLE", "copy": "COPY", "check": "CHECK",
+                 "offline": "OFFLINE", "recheck": "RECHECK"}
+BACKUP_TERMINALS = {"completed": "verified", "failed": "failed", "interrupted": "interrupted"}
 STATES = {
+    "backup": {"active": "important", "completed": "important",
+               "failed": "error", "interrupted": "error"},
     "agentops": {"finished": "important", "codex_failed": "error",
                  "interrupted": "error"},
     "fleet": {"down": "critical", "unreachable": "error",
@@ -56,6 +62,53 @@ LABELS = {
     "rollback-failed": "RB FAILED",
 }
 PRIORITY = {"critical": 0, "error": 1, "important": 2, "info": 3}
+
+
+def backup_directory():
+    return Path("/run/user") / str(os.getuid()) / "gway-box-lcd"
+
+
+def _validate_backup(doc, subject):
+    if (doc["origin_node"] != doc["target_node"]
+            or not re.fullmatch("[a-f0-9]{32}", doc["episode_id"])
+            or set(subject) != {"type", "name", "phase", "elapsed_seconds", "done_bytes", "total_bytes"}
+            or subject["type"] != "service" or subject["name"] != "gway-box"):
+        raise ValueError("invalid backup identity")
+    phase, state = subject["phase"], doc["state"]
+    elapsed, done, total = (subject[k] for k in ("elapsed_seconds", "done_bytes", "total_bytes"))
+    if (type(phase) is not str or doc["reason_code"] != "BACKUP_" + phase.upper()
+            or (phase not in BACKUP_PHASES if state == "active" else phase != BACKUP_TERMINALS[state])
+            or type(elapsed) is not int or not 0 <= elapsed <= 2**31-1):
+        raise ValueError("invalid backup phase")
+    if done is not None or total is not None:
+        if (phase not in ("copy", "check") or type(done) is not int or type(total) is not int
+                or not 0 <= done <= total <= 2**63-1 or total == 0):
+            raise ValueError("invalid backup counters")
+
+
+def _size(value):
+    for unit in ("B", "K", "M", "G", "T", "P", "E"):
+        if value < 1000:
+            return f"{value}{unit}"
+        value //= 1000
+
+
+def _backup_pages(doc):
+    item = doc["subject"]
+    minutes = item["elapsed_seconds"] // 60
+    clock = f"{minutes//60:02}:{minutes%60:02}"
+    if minutes >= 6000:
+        clock = f"{minutes//1440}d"
+    node = node_code(doc["target_node"])[:8]
+    phase = item["phase"]
+    if doc["state"] != "active":
+        result = "VERIFIED 100%" if phase == "verified" else phase.upper()
+        return [("BACKUP " + node, result), (result, clock)]
+    total, done = item["total_bytes"], item["done_bytes"]
+    progress = "..." if total is None else f"{min(99, 100*done//total)}%"
+    detail = "BACKUP" if total is None else f"{_size(done)}/{_size(total)}"
+    label = BACKUP_PHASES[phase]
+    return [("BACKUP " + node, f"{label} {progress}"), (f"{label} {progress}", f"{detail} {clock}"[:16])]
 
 
 def valid_notice(doc):
@@ -84,7 +137,9 @@ def valid_notice(doc):
     subject = doc["subject"]
     if type(subject) is not dict:
         raise ValueError("invalid notification subject")
-    if system == "agentops":
+    if system == "backup":
+        _validate_backup(doc, subject)
+    elif system == "agentops":
         if (set(subject) != {"type", "repository", "number"} or
                 subject["type"] != "github_issue" or
                 type(subject["repository"]) is not str or
@@ -131,6 +186,8 @@ def render(doc):
     """Grouped pages: identity, evidence, and any subject continuation."""
     valid_notice(doc)
     system, subject, state = doc["system"], doc["subject"], doc["state"]
+    if system == "backup":
+        return _backup_pages(doc)
     prefix = {"agentops": "AGT@", "fleet": "FLT>", "deploy": "DEP>"}[system]
     node = doc["origin_node"] if system == "agentops" else doc["target_node"]
     headline = prefix + node_code(node) + " " + LABELS[state]
@@ -282,6 +339,12 @@ def store_notice(root, doc, *, now=None):
         if path.is_symlink() or (path.exists() and not path.is_file()):
             raise PermissionError("unsafe notification target")
         active, _ = _owned_notices(root, now)
+        if doc["system"] == "backup" and path.exists():
+            raw, _ = read_text_generation(path, max_bytes=MAX_BYTES, nofollow=True)
+            previous, _ = _record(raw)
+            if (previous["state"] != "active" or
+                    previous["subject"]["elapsed_seconds"] > doc["subject"]["elapsed_seconds"]):
+                return path  # A delayed refresh cannot resurrect or extend a terminal notice.
         if active >= MAX_ACTIVE and not path.exists():
             raise ValueError("notification capacity exceeded")
         record = {"schema": 1, "notice": doc,
@@ -339,5 +402,9 @@ def current_payload(lock_dirs, *, now=None, monotonic=0.0, excluded=()):
     page_sets = [(render(doc), path, generation) for _rank, _key, doc, path, generation in eligible]
     pages = [(page, path, generation) for group, path, generation in page_sets for page in group]
     (line1, line2), path, generation = pages[int(monotonic // 5) % len(pages)]
-    return Payload(line1, line2, label="notice-" + eligible[0][2]["severity"], source=path,
+    label = "notice-" + eligible[0][2]["severity"]
+    if any(p == path and d["system"] == "backup" and d["state"] == "active"
+           for _, _, d, p, _ in eligible):
+        label = "notice-backup"
+    return Payload(line1, line2, label=label, source=path,
                    generation=generation)
