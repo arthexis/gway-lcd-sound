@@ -87,3 +87,24 @@ effects are not replayed.
   Unknown/uncertain output is never reported as success or failure.
 
 Tracking: https://github.com/arthexis/gway-lcd-sound/issues/74
+
+## Host-local backup progress
+
+The reviewed non-root operator publishes through the installed local LCD
+route. Backup notices use the private directory `/run/user/<uid>/gway-box-lcd`.
+The runner reads that directory alongside ordinary notices. Active frames skip
+persistent work, history and last-confirmed files. During a backup the last
+saved frame may therefore precede the current display. Terminal frames resume
+normal diagnostics. The remote sender rejects backup notices.
+
+Use system `backup`, identical origin and target, a 32-character lowercase
+hex episode ID, reason `BACKUP_<UPPERCASE_PHASE>`, and service subject
+`gway-box` with phase, elapsed_seconds, done_bytes and total_bytes. Counters
+are null unless copy or check has a measured denominator. Active phases are
+prepare, capture, database, assemble, copy, check, recheck and offline.
+Active and completed (verified) are important. Failed and interrupted use
+their matching phase at error severity. Only verified displays 100%.
+
+The source `gway-box` emits backup-started (busy), backup-completed (ok)
+or backup-failed (warning) through normal event routing. Existing mappings,
+mute and cooldown remain in effect. Refreshes never emit sound.

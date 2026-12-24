@@ -30,7 +30,7 @@ from lcd_engine.scheduler import Scheduler, Selection
 from lcd_engine.interaction_host import Broker, Screen, load_registry, socket_path
 from lcd_engine.reports import current_payload as reports_payload
 from lcd_engine.notifications import (
-    MAINTENANCE_INTERVAL, current_payload as notice_payload, prune_expired,
+    MAINTENANCE_INTERVAL, backup_directory, current_payload as notice_payload, prune_expired,
 )
 from lcd_engine.undervoltage import Incident, read_active, display_time
 from lcd_engine.voice import read_voice
@@ -473,25 +473,26 @@ class Runner:
     ) -> bool:
         row1 = line1[:COLUMNS].ljust(COLUMNS)
         row2 = line2[:COLUMNS].ljust(COLUMNS)
-        WORK_FILE.parent.mkdir(parents=True, exist_ok=True)
-        WORK_FILE.write_text(f"{row1}\n{row2}\n", encoding="utf-8")
-        history_frame = (row1, row2, label)
-        if history_frame != self.last_history_frame:
-            with HISTORY_FILE.open("a", encoding="utf-8") as handle:
-                handle.write(
-                    json.dumps(
-                        {
-                            "ts": datetime.now(timezone.utc).isoformat(),
-                            "line1": row1,
-                            "line2": row2,
-                            "label": label,
-                        },
-                        sort_keys=True,
+        if label != "notice-backup":
+            WORK_FILE.parent.mkdir(parents=True, exist_ok=True)
+            WORK_FILE.write_text(f"{row1}\n{row2}\n", encoding="utf-8")
+            history_frame = (row1, row2, label)
+            if history_frame != self.last_history_frame:
+                with HISTORY_FILE.open("a", encoding="utf-8") as handle:
+                    handle.write(
+                        json.dumps(
+                            {
+                                "ts": datetime.now(timezone.utc).isoformat(),
+                                "line1": row1,
+                                "line2": row2,
+                                "label": label,
+                            },
+                            sort_keys=True,
+                        )
+                        + "\n"
                     )
-                    + "\n"
-                )
-            self.last_history_frame = history_frame
-            compact_history(HISTORY_FILE)
+                self.last_history_frame = history_frame
+                compact_history(HISTORY_FILE)
         self.ensure_lcd()
         if self.lcd is None:
             return False
@@ -502,6 +503,8 @@ class Runner:
                 self.lcd.write_frame(row1, row2)
             else:
                 self.lcd.write_voice_frame(row1, voice_dots)
+            if label == "notice-backup":
+                return True
             frame = {
                 "ts": datetime.now(timezone.utc).isoformat(),
                 "label": label,
@@ -568,7 +571,7 @@ class Runner:
         warning = self.undervoltage_payload()
         monotonic = time.monotonic()
         self.maintain_notices(now, monotonic)
-        notice = notice_payload(self.lock_dirs, now=now, monotonic=monotonic)
+        notice = notice_payload([*self.lock_dirs, backup_directory()], now=now, monotonic=monotonic)
         urgent = notice if notice and notice.label in ("notice-critical", "notice-error") else None
         voice = read_voice(self.lock_dirs, monotonic)
         if voice and not warning and not urgent:
@@ -745,7 +748,7 @@ class Runner:
                     event_payload = self.event_payload(event)
                     last_event = event
                 monotonic = time.monotonic()
-                notice = notice_payload(self.lock_dirs, now=now, monotonic=monotonic,
+                notice = notice_payload([*self.lock_dirs, backup_directory()], now=now, monotonic=monotonic,
                                         excluded=self.dismissed)
                 reports = reports_payload(self.lock_dirs, now=now, monotonic=monotonic,
                                           offset=self.reports_offset) if not runner and not event else None

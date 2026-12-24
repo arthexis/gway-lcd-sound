@@ -29,9 +29,13 @@ def main(argv=None):
         print(json.dumps({"overlay": path.is_file() and not path.is_symlink(), "path": str(path)}))
         return 0
     if args.action == "notice":
-        from lcd_engine.notifications import parse_notice, store_notice
+        from lcd_engine.notifications import backup_directory, parse_notice, store_notice
         try:
             notice = parse_notice(args.payload_json)
+            if notice["system"] == "backup":
+                root = backup_directory()
+                if not root.parent.is_dir() or root.parent.stat().st_uid != os.getuid():
+                    raise PermissionError("local user runtime unavailable")
             store_notice(root, notice)
         except (ValueError, PermissionError, OSError) as exc:
             parser.error(str(exc))

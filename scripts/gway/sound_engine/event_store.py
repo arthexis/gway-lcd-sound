@@ -20,6 +20,9 @@ def default_event_db():
 DEFAULT_EVENT_DB = default_event_db()
 # Source owns event names. The engine owns their audio mapping.
 DEFAULT_EVENTS = (
+    ("gway-box", "backup-started", "busy"),
+    ("gway-box", "backup-completed", "ok"),
+    ("gway-box", "backup-failed", "warning"),
     ("codex", "SessionStart", "notice"),
     ("codex", "UserPromptSubmit", "busy"),
     ("codex", "PermissionRequest", "attention"),
