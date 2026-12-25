@@ -56,6 +56,66 @@ def test_publishing_preserves_lockfile_protocol(tmp_path):
     assert data["frame_count"] == len(frames)
 
 
+def test_generated_publication_does_not_rewrite_unchanged_frames(tmp_path):
+    frames = formatting.build_frames(sample())
+    publishing.publish(tmp_path, frames=frames)
+    paths = [tmp_path / n for n in ("lcd-rotation.script", "lcd-channels.lck", "lcd-system-info.json")]
+    before = [(p.stat().st_ino, p.stat().st_mtime_ns, p.read_bytes()) for p in paths]
+    publishing.publish(tmp_path, frames=frames)
+    assert [(p.stat().st_ino, p.stat().st_mtime_ns, p.read_bytes()) for p in paths] == before
+    publishing.publish(tmp_path, frames=formatting.build_frames(sample(cpu_temp="55C")))
+    assert paths[0].read_bytes() != before[0][2]
+    assert paths[1].stat().st_ino == before[1][0]
+    assert paths[2].read_bytes() != before[2][2]
+
+
+def test_passive_i2c_inventory_does_not_probe_hardware(tmp_path, monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("No active I2C scan during LCD refresh")
+    monkeypatch.setattr(collectors.subprocess, "run", forbidden)
+    for name in ("1-0027", "1-0068", "0-0030", "1-00ff", "i2c-1"):
+        (tmp_path / name).mkdir()
+    assert collectors.i2c_addresses(tmp_path) == ["27", "68"]
+
+
+def test_fault_summary_reads_only_bounded_aggregate(tmp_path, monkeypatch):
+    monkeypatch.setattr(collectors.socket, "gethostname", lambda: "gway-001")
+    def forbidden(*args, **kwargs):
+        raise AssertionError("No journal or Remote subprocess")
+    monkeypatch.setattr(collectors.subprocess, "run", forbidden)
+    path = tmp_path / "summary.json"
+    assert collectors.fault_summary(path, now=1000) == ("FAULT unknown", "no observation")
+    data = {"schema": "gway-remote/fault-summary/v1", "node": "gway-001",
+            "observed_at_epoch": 1000, "window_seconds": 900, "fault_count": 3}
+    path.write_text(json.dumps(data))
+    path.chmod(0o644)
+    assert collectors.fault_summary(path, now=1050) == ("FAULT 3 15m", "retained faults")
+    assert collectors.fault_summary(path, now=1200) == ("FAULT 3 15m", "last known")
+    data["fault_count"] = -1
+    path.write_text(json.dumps(data))
+    assert collectors.fault_summary(path, now=1050) == ("FAULT unknown", "no observation")
+    assert formatting.build_frames(sample(fault_lines=("FAULT 3 15m", "retained faults")))[-1].key == "logs"
+
+
+def test_runtime_rotation_does_not_duplicate_legacy_generated_frames(tmp_path):
+    from datetime import datetime, timezone
+    from scripts.gway.lcd_engine import lockfiles
+    runtime = tmp_path / "runtime"
+    legacy = tmp_path / "legacy"
+    custom = tmp_path / "custom"
+    runtime.mkdir()
+    legacy.mkdir()
+    custom.mkdir()
+    publishing.publish(runtime, frames=formatting.build_frames(sample()))
+    publishing.publish(legacy, frames=formatting.build_frames(sample(hostname="old")))
+    (custom / "lcd-rotation.script").write_text('frame "CUSTOM" "kept"\n')
+    payloads = lockfiles.load_rotation_script([runtime, legacy, custom],
+                now=datetime.now(timezone.utc), skip_generated_dirs=(legacy,))
+    assert len(payloads) == 6
+    assert payloads[-1].line1 == "CUSTOM"
+    assert not any("old" in p.line1 for p in payloads)
+
+
 def test_dry_run_never_creates_lockfiles(tmp_path):
     frames = formatting.build_frames(sample())
     publishing.publish(tmp_path, frames=frames, dry_run=True)
