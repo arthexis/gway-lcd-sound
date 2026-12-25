@@ -36,6 +36,44 @@ def test_idle_full_unknown_and_stale_budget():
     assert frame(data(1, False)).line2 == "Admission busy"
 
 
+def test_plan_specific_na_and_linear_expected_usage():
+    doc = data()
+    doc["quota"] = {"plan": "prolite", "applicable_windows": ["weekly"]}
+    doc["budget"]["five_hour"] = {"available": False, "applicable": False}
+    doc["budget"]["weekly"] = {"available": True, "remaining_percent": 75,
+        "observed_at": NOW.isoformat(), "resets_at": (NOW + timedelta(hours=84)).isoformat()}
+    doc["budget_pacing"] = {"five_hour": {"actual_used_percent": None,
+        "linear_expected_used_percent": None}, "weekly": {"actual_used_percent": 25,
+        "linear_expected_used_percent": 50}}
+    assert frame(doc, 2, now=NOW).line2 == "5H:N/A W:75%"
+    assert frame(doc, 3, now=NOW).line2 == "W U25% LE50%"
+    assert frame(doc, 2, now=NOW+timedelta(minutes=16)).line2 == "5H:N/A W:?"
+    assert frame(doc, 3, now=NOW+timedelta(minutes=16)).line2 == "Hold for voice"
+    doc["quota"] = {"plan": None, "applicable_windows": None}
+    assert frame(doc, 2, now=NOW).line2 == "5H:? W:75%"
+    doc["quota"] = {"plan": "plus", "applicable_windows": ["five_hour", "weekly"]}
+    doc["budget"]["five_hour"] = {"available": True, "remaining_percent": 60,
+        "observed_at": NOW.isoformat(), "resets_at": (NOW + timedelta(hours=2)).isoformat()}
+    doc["budget_pacing"]["five_hour"] = {"actual_used_percent": 40, "linear_expected_used_percent": 60}
+    assert frame(doc, 2, now=NOW).line2 == "5H:60% W:75%"
+    assert frame(doc, 3, now=NOW).line2 == "5H U40% LE60%"
+    assert frame(doc, 4, now=NOW).line2 == "W U25% LE50%"
+
+
+def test_eight_actual_slots_and_all_live_reservations_are_visible():
+    doc = data(8, False)
+    doc["admission"]["capacity"] = 8
+    doc["admission"]["reservations"] = [
+        {"issue": f"owner/repo{i}#1", "at": NOW.isoformat()} for i in range(8)
+    ]
+    assert frame(doc, 0, now=NOW).line1 == "AGENT OPS 8/8"
+    assert frame(doc, 1, now=NOW).line2 == "Capacity full"
+    rows = {frame(doc, i, now=NOW).line2 for i in range(11)}
+    assert all(f"repo{i}#1" in rows for i in range(8))
+    doc["admission"].update(active_count=0, available=True, reservations=[])
+    assert frame(doc, 1, now=NOW).line2 == "8 slots free"
+
+
 def test_status_cache_is_bounded_and_nonblocking(tmp_path):
     gate = threading.Event()
     entered = threading.Event()
