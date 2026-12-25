@@ -19,13 +19,13 @@ STOP = "base.agentops.voice.stop"
 def budget_percent(window, now):
     try:
         value = window["remaining_percent"]
-        observed = datetime.fromisoformat(window["observed_at"])
-        reset = datetime.fromisoformat(window["resets_at"])
+        observed = datetime.fromisoformat(window["observed_at"].replace("Z", "+00:00"))
+        reset = datetime.fromisoformat(window["resets_at"].replace("Z", "+00:00"))
         if (window["available"] is True and type(value) in (int, float)
                 and 0 <= value <= 100 and 0 <= (now-observed).total_seconds() <= 900
                 and now < reset):
             return f"{int(value)}%"
-    except (KeyError, ValueError, TypeError):
+    except (KeyError, ValueError, TypeError, AttributeError):
         pass
     return "?"
 
@@ -78,12 +78,32 @@ def frame(data, index=0, *, now=None, feedback=None):
     budget = data.get("budget", {})
     if not isinstance(budget, dict):
         budget = {}
-    rows.append("5H:"+budget_percent(budget.get("five_hour", {}), now)
-                +" W:"+budget_percent(budget.get("weekly", {}), now))
+    quota = data.get("quota", {})
+    short = budget.get("five_hour", {})
+    weekly = budget.get("weekly", {})
+    short_na = (isinstance(quota, dict) and quota.get("plan") in ("pro", "prolite")
+                and quota.get("applicable_windows") == ["weekly"]
+                and isinstance(short, dict) and short.get("applicable") is False
+                and short.get("available") is False)
+    rows.append("5H:" + ("N/A" if short_na else budget_percent(short, now))
+                + " W:" + budget_percent(weekly, now))
+    pacing = data.get("budget_pacing")
+    if isinstance(pacing, dict):
+        for key, label, window in (("five_hour", "5H", short), ("weekly", "W", weekly)):
+            if (key == "five_hour" and short_na) or budget_percent(window, now) == "?":
+                continue
+            row = pacing.get(key)
+            if not isinstance(row, dict):
+                continue
+            used, expected = row.get("actual_used_percent"), row.get("linear_expected_used_percent")
+            if (type(used) in (int, float) and type(expected) in (int, float)
+                    and 0 <= used <= 100 and 0 <= expected <= 100
+                    and abs(used - (100 - window["remaining_percent"])) <= .02):
+                rows.append(f"{label} U{int(used)}% LE{int(expected)}%")
     reservations = admission.get("reservations")
     if isinstance(reservations, list):
         seen = set()
-        for reservation in reservations[:min(count, 3)]:
+        for reservation in reservations[:min(count, capacity, 8)]:
             if not isinstance(reservation, dict):
                 continue
             issue = reservation.get("issue")
