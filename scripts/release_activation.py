@@ -320,7 +320,7 @@ def recover(layout):
     return True
 
 
-def verify_active(layout, target):
+def verify_active_links(layout, target):
     if release_target(layout, link_value(layout.current) or "") != target:
         raise ValueError("active release differs from verified candidate")
     for name in pre.COMMANDS:
@@ -347,6 +347,10 @@ def verify_active(layout, target):
                 raise ValueError(f"missing managed {key} link")
         elif path.is_symlink() and os.readlink(path) == expected:
             raise ValueError(f"stale managed {key} link")
+
+
+def verify_active(layout, target):
+    verify_active_links(layout, target)
     pre.probe_installed(layout.bin)
 
 

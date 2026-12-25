@@ -9,6 +9,7 @@ import subprocess
 import sys
 import json
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -16,6 +17,8 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
     activation = importlib.import_module("release_activation")
     pre = importlib.import_module("release_preflight")
+    evidence = importlib.import_module("release_evidence")
+    locks = importlib.import_module("deployment_lock")
     prune = importlib.import_module("release_prune")
 
 
@@ -94,6 +97,117 @@ esac
             else:
                 result[key] = None
         return result
+
+    def observation(self):
+        layout = activation.Layout(self.home, *pre.canonical_paths(self.home), canonical=True)
+        activation.activate(layout, self.old)
+        activation.activate(layout, self.new)
+        with locks.owner_lock(self.home):
+            pass
+        files = {str(p.relative_to(self.new)): (p.read_bytes(), p.stat().st_mode & 0o777)
+                 for p in self.new.rglob("*") if p.is_file()}
+        renderer = patch.object(evidence, "_renderer", return_value=("fixture",))
+        self.addCleanup(renderer.stop)
+        renderer.start()
+        return lambda: evidence.observe("b" * 40, files, evidence.payload_digest(files),
+                                        deadline_ns=time.monotonic_ns() + 30_000_000_000)
+
+    def test_held_observation_excludes_installer_and_prune_without_authorizing(self):
+        observe = self.observation()
+        with observe() as read:
+            first = read("1" * 64)
+            self.assertEqual(first.writer_coverage, "unknown")
+            self.assertFalse(first.backup_admitted)
+            with self.assertRaises(locks.UnsafeLock):
+                locks.verify(self.home)
+            result = subprocess.run(["bash", str(SCRIPTS / "deploy/install.sh"), "--locked", "install"],
+                                    text=True, capture_output=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("no enclosing", result.stderr)
+            # Use the real prune entry point and flock with a zero wait budget.
+            run = ("import deployment_lock as lock, release_prune as prune, functools;"
+                   "lock._acquire=functools.partial(lock._acquire, attempts=1, seconds=0);"
+                   "raise SystemExit(prune.main(['--apply']))")
+            result = subprocess.run([sys.executable, "-B", "-c", run], cwd=SCRIPTS,
+                                    text=True, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 3, result.stderr)
+            self.assertTrue(self.older.is_dir())
+            second = read("2" * 64)
+            self.assertEqual(first.lock_identity, second.lock_identity)
+            self.assertGreater(second.sampled_ns, first.sampled_ns)
+        with self.assertRaises(locks.UnsafeLock):
+            read("3" * 64)
+        with locks.owner_lock(self.home), self.assertRaises(locks.LockBusy), observe():
+            self.fail("reader admitted a writer")
+        with observe() as fresh:
+            fresh("4" * 64)
+
+    def test_held_observation_pending_and_staging_are_never_repaired(self):
+        observe = self.observation()
+        for path in (self.layout.journal, self.layout.marker):
+            activation.private_bytes(path, b"interrupted")
+            with self.assertRaisesRegex(ValueError, "pending"), observe():
+                self.fail("pending obligation")
+            self.assertEqual(path.read_bytes(), b"interrupted")
+            path.unlink()
+        (self.layout.releases / ".staging.unsure").mkdir()
+        with self.assertRaisesRegex(ValueError, "inventory"), observe():
+            self.fail("staging unresolved")
+
+    def test_held_observation_invalidates_on_change_or_replay(self):
+        observe = self.observation()
+        with self.assertRaisesRegex(ValueError, "reused"), observe() as read:
+            read("1" * 64)
+            read("1" * 64)
+        with self.assertRaisesRegex(ValueError, "expired"), observe() as read:
+            with patch.object(time, "monotonic_ns", return_value=10**30):
+                read("2" * 64)
+        with self.assertRaisesRegex(ValueError, "pending"), observe():
+            activation.private_bytes(self.layout.marker, activation.MARKER_BYTES)
+        self.layout.marker.unlink()
+        with self.assertRaisesRegex(ValueError, "changed"), observe():
+            self.layout.current.unlink()
+            self.layout.current.symlink_to(self.new)
+        with self.assertRaisesRegex(ValueError, "mismatch"), observe() as read:
+            (self.new / pre.MARKER).write_text("changed bytes")
+            read("3" * 64)
+
+    def test_observation_rejects_wrong_reference_and_renderer_turnover(self):
+        observe = self.observation()
+        with self.assertRaisesRegex(ValueError, "registration"), evidence.observe(
+                "b" * 40, {"file": (b"x", 0o600)}, "0" * 64,
+                deadline_ns=time.monotonic_ns() + 30_000_000_000):
+            self.fail("wrong reviewed digest")
+        with self.assertRaisesRegex(ValueError, "changed"), observe() as read:
+            evidence._renderer.return_value = ("replacement",)
+            read("a" * 64)
+        with self.assertRaisesRegex(ValueError, "current release"), observe():
+            self.layout.current.unlink()
+            self.layout.current.symlink_to(self.older)
+
+    def test_held_observation_never_creates_or_reacquires_lock(self):
+        observe = self.observation()
+        path = self.home.joinpath(*locks.STATE, "deploy.lock")
+        with self.assertRaises(locks.UnsafeLock), observe() as read:
+            path.unlink()
+            path.touch(mode=0o600)
+            read("1" * 64)
+        path.unlink()
+        with self.assertRaises(FileNotFoundError), observe():
+            self.fail("missing lock")
+        self.assertFalse(path.exists())
+
+    def test_observation_renderer_requires_stable_complete_response(self):
+        state = ("LoadState=loaded\nActiveState=active\nSubState=running\nJob=0\n"
+                 "MainPID=456\nInvocationID=" + "a" * 32)
+        with patch.object(subprocess, "run") as show:
+            show.return_value.stdout = state
+            self.assertEqual(evidence._renderer(self.layout)[1], "active")
+            for bad in (state.replace("Job=0", "Job=4"), state.replace("running", "stop"),
+                        state.replace("456", "0"), state.split("Job")[0], state + "\nJob=0"):
+                show.return_value.stdout = bad
+                with self.assertRaises(ValueError):
+                    evidence._renderer(self.layout)
 
     def test_first_install_drift_repair_and_unchanged_are_sender_only(self):
         external = self.bin / "sound"
