@@ -154,6 +154,45 @@ def owner_lock(home):
         yield fd
 
 
+@contextmanager
+def observation_lock(home):
+    """Exclude managed writers without granting nested writer authority."""
+    if os.geteuid() == 0 or home != Path.home():
+        raise UnsafeLock("expected the deployment owner")
+    pid = os.getpid()
+    with open_lock(home) as fd:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise LockBusy("deployment writer active") from exc
+        identity = _identity(os.fstat(fd))
+        live = True
+
+        def check():
+            if not live or os.getpid() != pid or Path.home() != home:
+                raise UnsafeLock("stale observation")
+            with open_lock(home) as named:
+                if _identity(os.fstat(named)) != identity:
+                    raise UnsafeLock("observation lock replaced")
+            # Check this open description, not another reader on the inode.
+            for line in Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines():
+                fields = line.split()
+                if (len(fields) == 9 and fields[0] == "lock:"
+                        and fields[2:6] == ["FLOCK", "ADVISORY", "READ", str(pid)]
+                        and fields[7:] == ["0", "EOF"]):
+                    major, minor, inode = fields[6].split(":")
+                    if (int(major, 16), int(minor, 16), int(inode)) == identity:
+                        return identity
+            raise UnsafeLock("observation lock lost")
+
+        try:
+            check()
+            yield check
+            check()
+        finally:
+            live = False
+
+
 def publication_home(releases):
     path = _absolute(releases)
     if path.parts[-len(MCP_SUFFIX):] != MCP_SUFFIX:
