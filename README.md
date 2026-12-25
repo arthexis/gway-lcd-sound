@@ -443,13 +443,15 @@ DS3231 temperature at I2C bus 1 address 0x68, rounded to whole degrees C.
 The RTC reading is local to the clock module and can differ from room air.
 Missing readings appear as `?C`; load and RAM remain on the second line.
 
-When `gway-remote` is available, the LCD deployment frame summarizes its
-local status evidence. `DEP A` counts activated releases, `S` staged, `U`
-authoritatively unavailable, and `?` unknown. The second line counts runtime
-states: `H` healthy, `B` unhealthy, `N` not applicable, and `?` unknown.
-These are separate observations; activation does not prove runtime health.
-If the tool fails or times out the frame says `DEP unavailable`; if the tool
-is not installed, the frame is omitted. For details use `gway-remote status`.
+The LCD deployment frame reads Remote's existing owner-published, volatile
+`/run/user/<uid>/gway-remote-local-status.json` snapshot. It never invokes
+`gway-remote status` during a display refresh. `DEP A` counts activated releases,
+`S` staged, `U` authoritatively unavailable, and `?` unknown. The second line
+counts runtime states: `H` healthy, `B` unhealthy, `N` not applicable, and `?`
+unknown. Activation does not prove runtime health. `OLD` replaces `DEP` for a
+last-known observation older than five minutes. A missing or invalid snapshot
+shows `DEP unavailable` and `status unknown`. For an intentional fresh deep
+observation, use `gway-remote status`; Remote owns publication.
 
 ### Suppressing repeated sounds
 
