@@ -13,6 +13,7 @@ import pytest
         (False, False, None, None, True, False, False, "reports", "event"),
         (False, False, None, None, False, False, False, "high", "normal"),
         (True, True, "notice-critical", 0, True, False, True, "notice-critical", "runner"),
+        (False, True, "notice-backup", None, True, False, True, "notice-backup", "runner"),
         (True, True, "notice-error", None, True, False, True, "notice-error", "runner"),
         (True, True, "notice-important", 1, True, False, True, "interactive", "runner"),
         (True, True, None, None, True, False, True, "voice", "runner"),
@@ -83,9 +84,12 @@ def test_running_priority_and_frame_confirmation(
     monkeypatch.setattr(runner, "setup_interaction", lambda: None)
     monkeypatch.setattr(runner, "cleanup_pid_files", lambda: None)
     monkeypatch.setattr(runner, "maintain_notices", lambda *a: None)
-    monkeypatch.setattr(runner.agent_console, "available", lambda: False)
+    refreshes = []
+    loads = []
+    monkeypatch.setattr(runner.agent_console, "available", lambda: True)
+    monkeypatch.setattr(runner.agent_console, "refresh_if_due", lambda: refreshes.append(1))
     runner.interactive = broker
-    monkeypatch.setattr(runner, "load_channels", lambda now: None)
+    monkeypatch.setattr(runner, "load_channels", lambda now: loads.append(1))
     monkeypatch.setattr(runner, "configure_order", lambda: None)
     monkeypatch.setattr(runner, "current_payload", lambda now: base)
     monkeypatch.setattr(m, "active_runner_payload",
@@ -133,12 +137,14 @@ def test_running_priority_and_frame_confirmation(
     assert trace == ["tick", "warning", "voice", "write"] * 3
     assert [tick.source for tick in ticks] == [slot] * 3
     assert [label for label, _ in frames] == [expected] * 3
-    assert len(report_reads) == (0 if legacy or event else 3)
+    priority = legacy or notice in m.HIGH_NOTICE_LABELS or app_priority in (0, 1)
+    assert len(report_reads) == (0 if priority or event else 3)
+    assert len(refreshes) == len(loads) == (0 if priority else 3)
     assert ticks[1].advance_normal == (slot == "normal")
     assert ticks[1].advance_event == (slot == "event")
     assert runner.order_index == int(slot == "normal" and expected != "voice")
-    if event and not legacy:
-        assert len(event_loads) == (2 if slot == "event" and expected != "voice" else 1)
+    if event:
+        assert len(event_loads) == (0 if priority else 2 if slot == "event" and expected != "voice" else 1)
     if expected == "voice":
         assert all(kwargs["voice_dots"] == 5 for _, kwargs in frames)
     if expected == "interactive":
