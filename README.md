@@ -613,5 +613,9 @@ Selection reads the same user's private volatile
 `/run/user/<uid>/gway-remote-capacity.json` from Remote #1249 only during
 normal rotation. The renderer never starts a probe or writes a capacity cache.
 Missing or inconsistent data shows `REMOTE unknown`. At 60 seconds the frame
-shows `REMOTE stale` and drops the counts. Integrate LCD #150 and Remote
-#1249 before this consumer.
+shows `REMOTE stale` and drops the counts. The existing 30-second system-info
+timer calls the installed Remote #1249 producer in-process after the priority,
+runner and backup checks. Remote reads its existing ledger without waiting for
+locks, starting a deep status probe or renewing a frozen maintenance view.
+No new timer or service is needed. The producer and renderer must share the
+executor UID. If the producer is unavailable, previous evidence expires normally.
