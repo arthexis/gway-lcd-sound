@@ -21,9 +21,9 @@ class Snapshot:
     root_free: str
     home_pct: str
     home_free: str
-    err_count: int
-    warn_count: int
-    last_log: str
+    err_count: int | None
+    warn_count: int | None
+    last_log: str | None
     addrs: list[str]
     camera_count: int
     throttle: str
@@ -36,3 +36,5 @@ class Snapshot:
     rfid: str
     cpu_freq: str
     deployment_lines: tuple[str, str] | None
+
+    fault_lines: tuple[str, str] | None = None
