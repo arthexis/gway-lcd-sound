@@ -93,28 +93,60 @@ def test_command_runner_timeout_is_nonfatal(monkeypatch):
     assert collectors.run(["fake", "cmd"], timeout=0.01) == ""
 
 
-def test_deployment_summary_distinguishes_evidence_and_runtime(monkeypatch):
-    from types import SimpleNamespace
-    monkeypatch.setattr(collectors.shutil, "which", lambda _: "/usr/bin/gway-remote")
-    data = {"schema": "gway-remote/status/v1", "components": [
-        {"deployment_evidence": {"schema_version": 1, "installation_state": "activated", "runtime_state": "unhealthy"}},
-        {"deployment_evidence": {"schema_version": 1, "installation_state": "staged", "runtime_state": "not_applicable"}},
-        {"deployment_evidence": {"schema_version": 1, "installation_state": "unknown", "runtime_state": "healthy"}},
-        {"deployment_evidence": {"schema_version": 1, "installation_state": "unavailable", "runtime_state": "unknown"}},
+def _deployment_fixture():
+    return {"schema": collectors.REMOTE_STATUS_SCHEMA, "node": "gway-001",
+            "observed_at": "2026-01-01T00:00:00+00:00", "components": [
+        {"name": "remote", "installation_state": "activated", "runtime_state": "unhealthy"},
+        {"name": "bastion", "installation_state": "staged", "runtime_state": "not_applicable"},
+        {"name": "reports", "installation_state": "unknown", "runtime_state": "healthy"},
+        {"name": "other", "installation_state": "unavailable", "runtime_state": "unknown"},
     ]}
-    monkeypatch.setattr(collectors.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout=json.dumps(data)))
-    assert collectors.deployment_summary() == ("DEP A1 S1 U1 ?1", "H1 B1 N1 ?1")
 
 
-def test_deployment_summary_absent_or_failed(monkeypatch):
-    import subprocess
-    monkeypatch.setattr(collectors.shutil, "which", lambda _: None)
-    assert collectors.deployment_summary() is None
-    monkeypatch.setattr(collectors.shutil, "which", lambda _: "/usr/bin/gway-remote")
-    def timed_out(*args, **kwargs):
-        raise subprocess.TimeoutExpired(args[0], 20)
-    monkeypatch.setattr(collectors.subprocess, "run", timed_out)
-    assert collectors.deployment_summary() == ("DEP unavailable", "status unknown")
+def _write_snapshot(path, data):
+    path.write_text(json.dumps(data))
+    path.chmod(0o600)
+
+
+def test_deployment_summary_distinguishes_evidence_and_runtime(monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+    monkeypatch.setattr(collectors.socket, "gethostname", lambda: "gway-001")
+    def forbidden(*args, **kwargs):
+        raise AssertionError("LCD should never invoke Remote status")
+    monkeypatch.setattr(collectors.subprocess, "run", forbidden)
+    path = tmp_path / "snapshot.json"
+    _write_snapshot(path, _deployment_fixture())
+    assert collectors.deployment_summary(path, now=datetime(2026, 1, 1, 0, 1, tzinfo=timezone.utc)) == (
+        "DEP A1 S1 U1 ?1", "H1 B1 N1 ?1")
+    assert collectors.deployment_summary(path, now=datetime(2026, 1, 1, 0, 6, tzinfo=timezone.utc)) == (
+        "OLD A1 S1 U1 ?1", "H1 B1 N1 ?1")
+
+
+def test_deployment_summary_absent_invalid_or_symlink(monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+    monkeypatch.setattr(collectors.socket, "gethostname", lambda: "gway-001")
+    def forbidden(*args, **kwargs):
+        raise AssertionError("missing cache must not invoke Remote")
+    monkeypatch.setattr(collectors.subprocess, "run", forbidden)
+    path = tmp_path / "snapshot.json"
+    now = datetime(2026, 1, 1, 0, 1, tzinfo=timezone.utc)
+    unknown = ("DEP unavailable", "status unknown")
+    assert collectors.deployment_summary(path, now=now) == unknown
+    for key, value in (("schema", "wrong"), ("node", "other"), ("observed_at", "bad"),
+                       ("observed_at", "2026-01-01T10:00:00+00:00")):
+        data = _deployment_fixture()
+        data[key] = value
+        _write_snapshot(path, data)
+        assert collectors.deployment_summary(path, now=now) == unknown
+    data = _deployment_fixture()
+    data["components"][0]["runtime_state"] = "invented"
+    _write_snapshot(path, data)
+    assert collectors.deployment_summary(path, now=now) == unknown
+    path.unlink()
+    other = tmp_path / "other.json"
+    _write_snapshot(other, _deployment_fixture())
+    path.symlink_to(other)
+    assert collectors.deployment_summary(path, now=now) == unknown
 
 
 def test_wifi_summary_shows_connected_ssid_below_ap_status(monkeypatch):
