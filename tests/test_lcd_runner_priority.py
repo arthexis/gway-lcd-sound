@@ -91,7 +91,11 @@ def test_running_priority_and_frame_confirmation(
     runner.interactive = broker
     monkeypatch.setattr(runner, "load_channels", lambda now: loads.append(1))
     monkeypatch.setattr(runner, "configure_order", lambda: None)
-    monkeypatch.setattr(runner, "current_payload", lambda now: base)
+    if legacy or notice in m.HIGH_NOTICE_LABELS or app_priority in (0, 1):
+        runner.order = ("remote", "low")
+        monkeypatch.setattr(m, "remote_capacity", lambda **kw: pytest.fail("priority read Remote"))
+    else:
+        monkeypatch.setattr(runner, "current_payload", lambda now: base)
     monkeypatch.setattr(m, "active_runner_payload",
                         lambda *a, **kw: legacy_payload if legacy else None)
     monkeypatch.setattr(runner, "active_event", lambda now: event_record if event else None)
