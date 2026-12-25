@@ -9,6 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lcd_engine.system_info import collectors, formatting, publishing
 from lcd_engine.system_info.model import Frame
+from lcd_engine.system_info.runtime import generated_runtime_dir
 
 DEFAULT_LOCK_DIR = collectors.DEFAULT_LOCK_DIR
 ROTATION_SCRIPT_NAME = publishing.ROTATION_SCRIPT_NAME
@@ -33,14 +34,22 @@ def publish(lock_dir: Path, *, dry_run: bool = False) -> list[Frame]:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Publish system info frames for lcd-lockfile-runner.")
-    parser.add_argument("--lock-dir", type=Path, default=Path(os.environ.get("LCD_SYSTEM_INFO_LOCK_DIR", DEFAULT_LOCK_DIR)))
+    parser.add_argument("--lock-dir", type=Path, default=os.environ.get("LCD_SYSTEM_INFO_LOCK_DIR"))
     parser.add_argument("--dry-run", action="store_true", help="Print generated frames without writing lockfiles.")
     return parser
 
 
 def main() -> int:
     args = build_parser().parse_args()
-    frames = publish(args.lock_dir.expanduser(), dry_run=args.dry_run)
+    if args.dry_run:
+        frames = build_frames()
+    else:
+        directory = Path(args.lock_dir).expanduser() if args.lock_dir else generated_runtime_dir()
+        if directory is None:
+            return 0  # No volatile runtime; never fall back to SD.
+        frames = publish(directory)
+        if not args.lock_dir:
+            return 0  # Timer refreshes are silent; explicit previews remain readable.
     for index, frame in enumerate(frames, 1):
         print(f"{index:02d} {frame.key}: {frame.line1} / {frame.line2}")
     return 0
