@@ -85,21 +85,31 @@ def frame(data, index=0, *, now=None, feedback=None):
                 and quota.get("applicable_windows") == ["weekly"]
                 and isinstance(short, dict) and short.get("applicable") is False
                 and short.get("available") is False)
-    rows.append("5H:" + ("N/A" if short_na else budget_percent(short, now))
-                + " W:" + budget_percent(weekly, now))
     pacing = data.get("budget_pacing")
-    if isinstance(pacing, dict):
-        for key, label, window in (("five_hour", "5H", short), ("weekly", "W", weekly)):
-            if (key == "five_hour" and short_na) or budget_percent(window, now) == "?":
-                continue
-            row = pacing.get(key)
-            if not isinstance(row, dict):
-                continue
-            used, expected = row.get("actual_used_percent"), row.get("linear_expected_used_percent")
-            if (type(used) in (int, float) and type(expected) in (int, float)
-                    and 0 <= used <= 100 and 0 <= expected <= 100
-                    and abs(used - (100 - window["remaining_percent"])) <= .02):
-                rows.append(f"{label} U{int(used)}% LE{int(expected)}%")
+    def expected_percent(key, window):
+        row = pacing.get(key) if isinstance(pacing, dict) else None
+        if not isinstance(row, dict) or budget_percent(window, now) == "?":
+            return "?"
+        used, expected = row.get("actual_used_percent"), row.get("linear_expected_used_percent")
+        if (type(used) in (int, float) and type(expected) in (int, float)
+                and 0 <= used <= 100 and 0 <= expected <= 100
+                and abs(used - (100 - window["remaining_percent"])) <= .02):
+            return f"{int(expected)}%"
+        return "?"
+    weekly_percent = budget_percent(weekly, now)
+    weekly_le = expected_percent("weekly", weekly)
+    if short_na:
+        quota_row = f"5HNA W{weekly_percent} LE{weekly_le}"
+        if len(quota_row) > 16:
+            # All LCD quota numbers are percentages; omit redundant symbols
+            # at the extreme bounds rather than truncate a numeric value.
+            quota_row = quota_row.replace("%", "")
+        rows.append(quota_row)
+    else:
+        short_percent = budget_percent(short, now)
+        short_le = expected_percent("five_hour", short)
+        rows.append((f"5H{short_percent} LE{short_le}",
+                     f"W{weekly_percent} LE{weekly_le}"))
     reservations = admission.get("reservations")
     if isinstance(reservations, list):
         seen = set()
@@ -129,8 +139,11 @@ def frame(data, index=0, *, now=None, feedback=None):
                     rows.append(label)
     elif isinstance(admission.get("active_issue"), str):
         rows.append(admission["active_issue"].split("/")[-1][:16])
+    row = rows[index % len(rows)]
+    if isinstance(row, tuple) and not feedback:
+        return Payload(row[0], row[1], "agentops")
     return Payload(f"AGENT OPS {count}/{capacity}"[:16],
-                   feedback or rows[index % len(rows)], "agentops")
+                   feedback or row, "agentops")
 
 
 class AgentConsole:

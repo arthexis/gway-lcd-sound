@@ -278,6 +278,16 @@ def test_backup_transfer_terminal_and_preemption(tmp_path):
     assert current_payload([tmp_path], now=later+timedelta(seconds=30)) is None
 
 
+def test_backup_failure_terminal_is_one_compact_frame():
+    failed = backup("failed", "failed")
+    interrupted = backup("interrupted", "interrupted")
+    assert render(failed) == [("BACKUP 001", "FAILED 00:25")]
+    assert render(interrupted) == [("BACKUP 001", "INTERRUPT 00:25")]
+    maximum = backup("interrupted", "interrupted", elapsed_seconds=2**31-1)
+    assert len(render(maximum)) == 1
+    assert all(len(line) <= 16 for line in render(maximum)[0])
+
+
 @pytest.mark.parametrize("item", [
     backup("verified"), backup("copy", "completed"), backup("private"),
     backup(done_bytes=True, total_bytes=1), backup(done_bytes=9, total_bytes=8),

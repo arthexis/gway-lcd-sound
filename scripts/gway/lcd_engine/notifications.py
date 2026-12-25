@@ -102,7 +102,13 @@ def _backup_pages(doc):
     node = node_code(doc["target_node"])[:8]
     phase = item["phase"]
     if doc["state"] != "active":
-        result = "VERIFIED 100%" if phase == "verified" else phase.upper()
+        # A failed/interrupted attempt needs one terminal frame, not two
+        # alternating pages of duplicated text. Keep the verified receipt
+        # presentation distinct.
+        if phase in ("failed", "interrupted"):
+            result = "FAILED" if phase == "failed" else "INTERRUPT"
+            return [("BACKUP " + node, f"{result} {clock}")]
+        result = "VERIFIED 100%"
         return [("BACKUP " + node, result), (result, clock)]
     total, done = item["total_bytes"], item["done_bytes"]
     progress = "..." if total is None else f"{min(99, 100*done//total)}%"
