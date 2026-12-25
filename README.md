@@ -453,6 +453,23 @@ last-known observation older than five minutes. A missing or invalid snapshot
 shows `DEP unavailable` and `status unknown`. For an intentional fresh deep
 observation, use `gway-remote status`; Remote owns publication.
 
+Generated standby rotation, channel order and system-info status live under the
+private per-user tmpfs `/run/user/<uid>/gway-lcd-system-info/`; the publisher
+does not fall back to persistent storage. Explicit `--lock-dir` can still be
+used for a deliberate custom destination. The runner preserves manually authored
+lockfiles and suppresses the legacy generated SD rotation when the volatile path
+is available. Equal rendered frames do not rewrite any of the three generated
+files, and the status timestamp refers to the last content change. Normal timer
+refreshes are silent.
+
+I²C information uses kernel-enumerated addresses from sysfs, not repeated active
+bus scans. The log frame consumes the aggregate
+`/run/gway-fault-retention/summary.json` published by Remote's opt-in recorder;
+it reports retained faults in the last 15 minutes, marked last-known if older
+than three minutes. Missing/invalid observations are unknown, not zero. The
+private recorder database and raw journal remain inaccessible to the LCD.
+No journalctl subprocess runs for this frame.
+
 ### Suppressing repeated sounds
 
 `sound --event deploy-started --source gway-remote --within 30` plays the
