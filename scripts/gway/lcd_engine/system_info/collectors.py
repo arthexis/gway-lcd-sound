@@ -304,13 +304,16 @@ def usb_count() -> int:
     return count
 
 
-def i2c_addresses() -> list[str]:
-    output = run(["i2cdetect", "-y", "1"], timeout=1.5)
-    addresses: list[str] = []
-    for token in output.split():
-        if re.fullmatch(r"[0-9a-fA-F]{2}", token):
-            addresses.append(token.lower())
-    return sorted(set(addresses))
+def i2c_addresses(root: Path = Path("/sys/bus/i2c/devices")) -> list[str]:
+    """Only kernel-enumerated devices on bus 1; never scan the live bus."""
+    addresses = set()
+    for path in root.glob("1-*"):
+        match = re.fullmatch(r"1-([0-9a-fA-F]{4})", path.name)
+        if match:
+            address = int(match.group(1), 16)
+            if 0x03 <= address <= 0x77:
+                addresses.add(f"{address:02x}")
+    return sorted(addresses)
 
 
 def rfid_state() -> str:
@@ -328,21 +331,36 @@ def rfid_state() -> str:
     return "rf-none"
 
 
-def journal_counts() -> tuple[int, int, str]:
-    err = run(["journalctl", "--since", "-15min", "-p", "err", "--no-pager", "-q", "-n", "200"], timeout=2.5)
-    warn = run(["journalctl", "--since", "-15min", "-p", "warning", "--no-pager", "-q", "-n", "300"], timeout=2.5)
-    last = ""
-    lines = [line for line in warn.splitlines() if line.strip()]
-    if lines:
-        last_line = lines[-1]
-        parts = last_line.split()
-        if len(parts) >= 5:
-            last = parts[4].split("[", 1)[0].rstrip(":")
-        else:
-            match = re.search(r"\s([\w@_.-]+)(?:\[\d+\])?:", last_line)
-            if match:
-                last = match.group(1)
-    return len([line for line in err.splitlines() if line.strip()]), len(lines), last or "none"
+def fault_summary(path: Path = Path("/run/gway-fault-retention/summary.json"), *, now=None) -> tuple[str, str]:
+    """Consume only the recorder's public aggregate, not its private DB/journal."""
+    try:
+        parent = path.parent.lstat()
+        if not stat.S_ISDIR(parent.st_mode) or parent.st_mode & 0o022:
+            raise ValueError("unsafe summary directory")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != parent.st_uid
+                    or info.st_mode & 0o022 or info.st_size > 1024):
+                raise ValueError("unsafe fault summary")
+            raw = stream.read(1025)
+        if len(raw) > 1024:
+            raise ValueError("summary exceeds bound")
+        data = json.loads(raw)
+        if (data.get("schema") != "gway-remote/fault-summary/v1"
+                or data.get("node") != socket.gethostname().split(".")[0]
+                or data.get("window_seconds") != 900
+                or type(data.get("fault_count")) is not int
+                or not 0 <= data["fault_count"] <= 20000
+                or type(data.get("observed_at_epoch")) is not int):
+            raise ValueError("invalid fault summary")
+        age = (time.time() if now is None else now) - data["observed_at_epoch"]
+        if age < -5:
+            raise ValueError("future fault observation")
+        return (compact(f"FAULT {data['fault_count']} 15m"),
+                "last known" if age > 180 else "retained faults")
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        return "FAULT unknown", "no observation"
 
 
 def pending_todos(path: Path = DEFAULT_TODO_FILE) -> int:
@@ -385,13 +403,14 @@ def collect_snapshot() -> Snapshot:
     iface, ip_addr, reachable = primary_route()
     root_pct, root_free = disk_usage_label(Path("/"))
     home_pct, home_free = disk_usage_label(Path.home())
-    err_count, warn_count, last_log = journal_counts()
+    fault_lines = fault_summary()
     wifi_line1, wifi_line2 = wifi_summary()
     return Snapshot(
         hostname=hostname, role=role, iface=iface, ip_addr=ip_addr,
         reachable=reachable, load1=os.getloadavg()[0], ram_pct=memory_percent(),
         root_pct=root_pct, root_free=root_free, home_pct=home_pct, home_free=home_free,
-        err_count=err_count, warn_count=warn_count, last_log=last_log,
+        err_count=None, warn_count=None, last_log=None,
+        fault_lines=fault_lines,
         addrs=i2c_addresses(), camera_count=len(list(Path("/dev").glob("video*"))),
         throttle=throttle_label(),
         wifi_line1=wifi_line1, wifi_line2=wifi_line2,
