@@ -596,3 +596,26 @@ unchanged. Use explicit file paths rather than implicit shared-directory
 lookup. Compressed arbitrary media, unbounded background recordings and
 cross-invocation stop-by-PID are intentionally not migrated.
 Existing playback and capture files in legacy directories are not moved.
+
+### Remote execution capacity
+
+The normal rotation includes an independent 16×2 Remote frame, even without
+the AgentOps console. For example, `REMOTE 6/8` over `1DEF 1STD 1EXT` means
+three admitted executions using six weighted slots (1, 2 and 3). The profile
+counts include queued reservations after auto selection. Compact suffixes
+show the queued subset (R), slots retained for cleanup (C), and slots with
+unconfirmed activity (?). For example `REMOTE 8/8R1C2?1` over
+`0DEF 1STD 1EXT` includes five profiled slots plus three retained slots.
+Terminal release appears on the next observed frame. AgentOps workers and
+their budgets remain on their own screens.
+
+Selection reads the same user's private volatile
+`/run/user/<uid>/gway-remote-capacity.json` from Remote #1249 only during
+normal rotation. The renderer never starts a probe or writes a capacity cache.
+Missing or inconsistent data shows `REMOTE unknown`. At 60 seconds the frame
+shows `REMOTE stale` and drops the counts. The existing 30-second system-info
+timer calls the installed Remote #1249 producer in-process after the priority,
+runner and backup checks. Remote reads its existing ledger without waiting for
+locks, starting a deep status probe or renewing a frozen maintenance view.
+No new timer or service is needed. The producer and renderer must share the
+executor UID. If the producer is unavailable, previous evidence expires normally.

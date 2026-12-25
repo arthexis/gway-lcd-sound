@@ -26,6 +26,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lcd_engine.model import Payload, EventPayload, ChannelState
 from lcd_engine.system_info.runtime import generated_runtime_dir
+from lcd_engine.system_info.collectors import remote_capacity
 from lcd_engine.priority import PriorityLease, high_priority, HIGH_NOTICE_LABELS
 from lcd_engine.rendering import clean_line, modal_row, scroll_segment
 from lcd_engine.scheduler import Scheduler, Selection
@@ -346,6 +347,8 @@ class Runner:
                                                    skip_generated_dirs=DEFAULT_LOCK_DIRS)
         if script_payloads and self.agent_console.available():
             script_payloads.append(Payload("AGENT OPS", "Status unknown", "agentops"))
+        if script_payloads:
+            script_payloads.append(Payload("REMOTE unknown", "No current data", "remote"))
         states["script"] = ChannelState(
             payloads=script_payloads,
             index=self.channels.get("script", ChannelState([])).index,
@@ -369,6 +372,8 @@ class Runner:
             self.order = order or ("clock",)
             if self.agent_console.available() and "script" not in self.order:
                 self.order = (*self.order, "agentops")
+            if "script" not in self.order:
+                self.order = (*self.order, "remote")
             self.order_index %= len(self.order)
             return
 
@@ -385,6 +390,8 @@ class Runner:
             normal = (*normal[:-1], "usb", normal[-1])
         if self.agent_console.available() and "script" not in normal:
             normal = (*normal, "agentops")
+        if "script" not in normal:
+            normal = (*normal, "remote")
         if self.channel_available("summary"):
             interleaved: list[str] = []
             for label in normal:
@@ -398,6 +405,8 @@ class Runner:
         label = self.order[self.order_index]
         state = self.channels.get(label)
         payload = state.next() if state else None
+        if label == "remote" or (payload and payload.label == "remote"):
+            return Payload(*remote_capacity(now=now), label="remote")
         if label == "agentops" or (payload and payload.label == "agentops"):
             return self.agent_console.payload()
         if payload and payload.has_text:

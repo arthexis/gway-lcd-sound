@@ -90,30 +90,62 @@ REMOTE_STATUS_MAX_BYTES = 32768
 REMOTE_STATUS_STALE_SECONDS = 300
 
 
+def _remote_snapshot(path, filename, schema, now):
+    if path is None:
+        path = Path("/run/user") / str(os.getuid()) / filename
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(source.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or info.st_size > REMOTE_STATUS_MAX_BYTES):
+            raise ValueError("invalid snapshot file")
+        raw = source.read(REMOTE_STATUS_MAX_BYTES + 1)
+    if len(raw) > REMOTE_STATUS_MAX_BYTES:
+        raise ValueError("snapshot too large")
+    report = json.loads(raw)
+    if (report.get("schema") != schema
+            or report.get("node") != socket.gethostname().split(".")[0]):
+        raise ValueError("unexpected snapshot schema or node")
+    observed = datetime.fromisoformat(report["observed_at"].replace("Z", "+00:00"))
+    if observed.tzinfo is None:
+        raise ValueError("naive observation")
+    age = ((now or datetime.now(timezone.utc)) - observed).total_seconds()
+    if age < -5:
+        raise ValueError("future observation")
+    return report, age
+
+
+def remote_capacity(path: Path | None = None, *, now: datetime | None = None) -> tuple[str, str]:
+    """Read once when the normal rotation selects Remote. Never probe the node."""
+    try:
+        data, age = _remote_snapshot(path, "gway-remote-capacity.json",
+                                     "gway-remote/execution-capacity/v1", now)
+        if type(data["ttl_seconds"]) is not int or data["ttl_seconds"] != 60:
+            raise ValueError("unexpected lifetime")
+        if age >= 60:
+            return "REMOTE stale", "Status unknown"
+        profiles = data["profiles"]
+        if not isinstance(profiles, dict) or set(profiles) != {"default", "standard", "extended"}:
+            raise ValueError("unresolved profile")
+        default, standard, extended = (profiles[k] for k in ("default", "standard", "extended"))
+        used, capacity = data["used"], data["capacity"]
+        cleanup, unknown, reserved = data["cleanup_slots"], data["unknown_slots"], data["reserved"]
+        if (any(type(n) is not int or not 0 <= n <= 8 for n in
+                (default, standard, extended, used, capacity, cleanup, unknown, reserved))
+                or not 1 <= capacity <= 8 or reserved > default + standard + extended
+                or used != default + 2 * standard + 3 * extended + cleanup + unknown):
+            raise ValueError("inconsistent capacity")
+        # Suffixes describe queued executions, cleanup slots and uncertain slots.
+        flags = "".join(f"{tag}{n}" for tag, n in (("R", reserved), ("C", cleanup), ("?", unknown)) if n)
+        return (f"REMOTE {used}/{capacity}" + flags, f"{default}DEF {standard}STD {extended}EXT")
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, OverflowError, RecursionError):
+        return "REMOTE unknown", "No current data"
+
+
 def deployment_summary(path: Path | None = None, *, now: datetime | None = None) -> tuple[str, str]:
     """Read only the owner's last deep observation; never trigger a probe."""
-    if path is None:
-        path = Path("/run/user") / str(os.getuid()) / "gway-remote-local-status.json"
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, "rb") as source:
-            info = os.fstat(source.fileno())
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                    or info.st_mode & 0o077 or info.st_size > REMOTE_STATUS_MAX_BYTES):
-                raise ValueError("invalid snapshot file")
-            raw = source.read(REMOTE_STATUS_MAX_BYTES + 1)
-        if len(raw) > REMOTE_STATUS_MAX_BYTES:
-            raise ValueError("snapshot too large")
-        report = json.loads(raw)
-        if (report.get("schema") != REMOTE_STATUS_SCHEMA
-                or report.get("node") != socket.gethostname().split(".")[0]):
-            raise ValueError("unexpected snapshot schema or node")
-        observed = datetime.fromisoformat(report["observed_at"].replace("Z", "+00:00"))
-        if observed.tzinfo is None:
-            raise ValueError("naive observation")
-        age = ((now or datetime.now(timezone.utc)) - observed).total_seconds()
-        if age < -5:
-            raise ValueError("future observation")
+        report, age = _remote_snapshot(path, "gway-remote-local-status.json", REMOTE_STATUS_SCHEMA, now)
         components = report["components"]
         if not isinstance(components, list) or not 1 <= len(components) <= 9:
             raise ValueError("invalid components")

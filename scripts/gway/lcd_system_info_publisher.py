@@ -24,6 +24,30 @@ render_rotation_script = publishing.render_rotation_script
 atomic_write = publishing.atomic_write
 
 
+REMOTE_PACKAGE = Path("/opt/gway-remote/gway_remote")
+
+
+def refresh_remote_capacity() -> bool:
+    """Call the installed Remote producer inside this existing timer process."""
+    try:
+        # Pin the active release once. Never search checkouts or run a CLI.
+        package = REMOTE_PACKAGE.resolve(strict=True)
+        if not (package / "__init__.py").is_file():
+            return False
+        old_bytecode = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        sys.path.insert(0, str(package.parent))
+        try:
+            from gway_remote.node_exec_worker import refresh_local_capacity
+            return refresh_local_capacity()
+        finally:
+            sys.path.pop(0)
+            sys.dont_write_bytecode = old_bytecode
+    except Exception:
+        # Remote is optional. Leave expiry to the renderer on any failure.
+        return False
+
+
 def build_frames() -> list[Frame]:
     path = os.environ.get('LCD_STANDBY_CONFIG')
     snapshot = collectors.collect_snapshot()
@@ -61,6 +85,7 @@ def main() -> int:
                     current_payload(dirs, now=now, monotonic=time.monotonic()),
                     active_runner_payload([DEFAULT_LOCK_DIR], now=now)):
                 return 0
+            refresh_remote_capacity()
         frames = publish(directory)
         if not args.lock_dir:
             return 0  # Timer refreshes are silent; explicit previews remain readable.

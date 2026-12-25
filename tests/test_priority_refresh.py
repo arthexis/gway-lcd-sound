@@ -38,11 +38,13 @@ def test_timer_skips_collectors_for_priority_notice_and_lease(tmp_path, monkeypa
     monkeypatch.setattr(publisher, "backup_directory", lambda: backups)
     monkeypatch.setattr(sys, "argv", ["lcd-system-info-publisher"])
     calls = []
+    refreshes = []
+    monkeypatch.setattr(publisher, "refresh_remote_capacity", lambda: refreshes.append(1))
     monkeypatch.setattr(publisher, "publish", lambda *a, **k: calls.append(a) or [])
-    assert publisher.main() == 0 and len(calls) == 1
+    assert publisher.main() == 0 and len(calls) == len(refreshes) == 1
     lease = PriorityLease(runtime)
     lease.update(True)
-    assert publisher.main() == 0 and len(calls) == 1
+    assert publisher.main() == 0 and len(calls) == len(refreshes) == 1
     lease.update(False)
     doc = dict(schema="gway-notification/v1", system="backup", origin_node="gway-001",
                target_node="gway-001", subject=dict(type="service", name="gway-box",
@@ -50,8 +52,27 @@ def test_timer_skips_collectors_for_priority_notice_and_lease(tmp_path, monkeypa
                state="active", severity="important", reason_code="BACKUP_ADMISSION",
                episode_id="a"*32, expires_in=30)
     path = store_notice(backups, doc)
-    assert publisher.main() == 0 and len(calls) == 1
+    assert publisher.main() == 0 and len(calls) == len(refreshes) == 1
     path.unlink()
     # An expired episode does not retain the suppression.
     store_notice(backups, doc, now=datetime.now(timezone.utc)-timedelta(seconds=31))
-    assert publisher.main() == 0 and len(calls) == 2
+    assert publisher.main() == 0 and len(calls) == len(refreshes) == 2
+
+
+def test_optional_remote_from_pinned_install_without_bytecode(tmp_path, monkeypatch):
+    package = tmp_path / "release" / "gway_remote"
+    active = tmp_path / "active"
+    monkeypatch.setattr(publisher, "REMOTE_PACKAGE", active)
+    assert not publisher.refresh_remote_capacity()
+    package.mkdir(parents=True)
+    active.symlink_to(package, target_is_directory=True)
+    (package / "__init__.py").write_text("")
+    (package / "node_exec_worker.py").write_text("def refresh_local_capacity(): return True\n")
+    before = list(sys.path), sys.dont_write_bytecode
+    try:
+        assert publisher.refresh_remote_capacity()
+        assert not (package / "__pycache__").exists()
+        assert (sys.path, sys.dont_write_bytecode) == before
+    finally:
+        sys.modules.pop("gway_remote.node_exec_worker", None)
+        sys.modules.pop("gway_remote", None)
