@@ -25,6 +25,7 @@ from pathlib import Path
 # Allow the installed standalone script to locate the adjacent pure LCD engine.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lcd_engine.model import Payload, EventPayload, ChannelState
+from lcd_engine.system_info.runtime import generated_runtime_dir
 from lcd_engine.rendering import clean_line, modal_row, scroll_segment
 from lcd_engine.scheduler import Scheduler, Selection
 from lcd_engine.interaction_host import Broker, Screen, load_registry, socket_path
@@ -215,6 +216,8 @@ class Runner:
         self.args = args
         self.lock_dirs = [Path(path).expanduser() for path in args.lock_dir]
         self.lock_dirs = list(dict.fromkeys(self.lock_dirs))
+        self.system_info_runtime = (generated_runtime_dir()
+                                    if DEFAULT_LOCK_DIRS[0] in self.lock_dirs else None)
         self.next_notice_maintenance = 0.0
         self.next_embedded_check = None
         self.channels: dict[str, ChannelState] = {}
@@ -334,7 +337,12 @@ class Runner:
             payloads = load_channel_payloads(self.lock_dirs, channel, now=now)
             old_index = self.channels.get(channel, ChannelState([])).index
             states[channel] = ChannelState(payloads=payloads, index=old_index)
-        script_payloads = load_rotation_script(self.lock_dirs, now=now)
+        runtime = getattr(self, "system_info_runtime", None)
+        if runtime is None:
+            script_payloads = load_rotation_script(self.lock_dirs, now=now)
+        else:
+            script_payloads = load_rotation_script([runtime, *self.lock_dirs], now=now,
+                                                   skip_generated_dirs=DEFAULT_LOCK_DIRS)
         if script_payloads and self.agent_console.available():
             script_payloads.append(Payload("AGENT OPS", "Status unknown", "agentops"))
         states["script"] = ChannelState(
@@ -352,6 +360,9 @@ class Runner:
 
     def configure_order(self) -> None:
         configured = load_channel_order(self.lock_dirs)
+        runtime = getattr(self, "system_info_runtime", None)
+        if not configured and runtime is not None:
+            configured = load_channel_order([runtime])
         if configured:
             order = tuple(label for label in configured if self.channel_available(label))
             self.order = order or ("clock",)
