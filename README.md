@@ -443,13 +443,32 @@ DS3231 temperature at I2C bus 1 address 0x68, rounded to whole degrees C.
 The RTC reading is local to the clock module and can differ from room air.
 Missing readings appear as `?C`; load and RAM remain on the second line.
 
-When `gway-remote` is available, the LCD deployment frame summarizes its
-local status evidence. `DEP A` counts activated releases, `S` staged, `U`
-authoritatively unavailable, and `?` unknown. The second line counts runtime
-states: `H` healthy, `B` unhealthy, `N` not applicable, and `?` unknown.
-These are separate observations; activation does not prove runtime health.
-If the tool fails or times out the frame says `DEP unavailable`; if the tool
-is not installed, the frame is omitted. For details use `gway-remote status`.
+The LCD deployment frame reads Remote's existing owner-published, volatile
+`/run/user/<uid>/gway-remote-local-status.json` snapshot. It never invokes
+`gway-remote status` during a display refresh. `DEP A` counts activated releases,
+`S` staged, `U` authoritatively unavailable, and `?` unknown. The second line
+counts runtime states: `H` healthy, `B` unhealthy, `N` not applicable, and `?`
+unknown. Activation does not prove runtime health. `OLD` replaces `DEP` for a
+last-known observation older than five minutes. A missing or invalid snapshot
+shows `DEP unavailable` and `status unknown`. For an intentional fresh deep
+observation, use `gway-remote status`; Remote owns publication.
+
+Generated standby rotation, channel order and system-info status live under the
+private per-user tmpfs `/run/user/<uid>/gway-lcd-system-info/`; the publisher
+does not fall back to persistent storage. Explicit `--lock-dir` can still be
+used for a deliberate custom destination. The runner preserves manually authored
+lockfiles and suppresses the legacy generated SD rotation when the volatile path
+is available. Equal rendered frames do not rewrite any of the three generated
+files, and the status timestamp refers to the last content change. Normal timer
+refreshes are silent.
+
+I²C information uses kernel-enumerated addresses from sysfs, not repeated active
+bus scans. The log frame consumes the aggregate
+`/run/gway-fault-retention/summary.json` published by Remote's opt-in recorder;
+it reports retained faults in the last 15 minutes, marked last-known if older
+than three minutes. Missing/invalid observations are unknown, not zero. The
+private recorder database and raw journal remain inaccessible to the LCD.
+No journalctl subprocess runs for this frame.
 
 ### Suppressing repeated sounds
 

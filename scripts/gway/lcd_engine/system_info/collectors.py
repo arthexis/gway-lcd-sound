@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -84,34 +85,52 @@ def systemctl_active(unit: str, *, user: bool = False) -> bool:
     return run(command, timeout=1.5).strip() == "active"
 
 
-def deployment_summary() -> tuple[str, str] | None:
-    executable = shutil.which("gway-remote")
-    if not executable:
-        return None
+REMOTE_STATUS_SCHEMA = "gway-remote/local-status-snapshot/v1"
+REMOTE_STATUS_MAX_BYTES = 32768
+REMOTE_STATUS_STALE_SECONDS = 300
+
+
+def deployment_summary(path: Path | None = None, *, now: datetime | None = None) -> tuple[str, str]:
+    """Read only the owner's last deep observation; never trigger a probe."""
+    if path is None:
+        path = Path("/run/user") / str(os.getuid()) / "gway-remote-local-status.json"
     try:
-        result = subprocess.run([executable, "status", "--json"], capture_output=True,
-                                text=True, check=True, timeout=20)
-        report = json.loads(result.stdout)
-        if report.get("schema") != "gway-remote/status/v1":
-            raise ValueError("unexpected status schema")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as source:
+            info = os.fstat(source.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077 or info.st_size > REMOTE_STATUS_MAX_BYTES):
+                raise ValueError("invalid snapshot file")
+            raw = source.read(REMOTE_STATUS_MAX_BYTES + 1)
+        if len(raw) > REMOTE_STATUS_MAX_BYTES:
+            raise ValueError("snapshot too large")
+        report = json.loads(raw)
+        if (report.get("schema") != REMOTE_STATUS_SCHEMA
+                or report.get("node") != socket.gethostname().split(".")[0]):
+            raise ValueError("unexpected snapshot schema or node")
+        observed = datetime.fromisoformat(report["observed_at"].replace("Z", "+00:00"))
+        if observed.tzinfo is None:
+            raise ValueError("naive observation")
+        age = ((now or datetime.now(timezone.utc)) - observed).total_seconds()
+        if age < -5:
+            raise ValueError("future observation")
         components = report["components"]
-        if not isinstance(components, list) or not components:
-            raise ValueError("missing components")
+        if not isinstance(components, list) or not 1 <= len(components) <= 9:
+            raise ValueError("invalid components")
         installation = {key: 0 for key in ("activated", "staged", "unavailable", "unknown")}
         runtime = {key: 0 for key in ("healthy", "unhealthy", "not_applicable", "unknown")}
+        names = set()
         for component in components:
-            evidence = component.get("deployment_evidence")
-            if not isinstance(evidence, dict) or evidence.get("schema_version") != 1:
-                evidence = {}
-            state = evidence.get("installation_state")
-            installation[state if state in installation else "unknown"] += 1
-            state = evidence.get("runtime_state")
-            runtime[state if state in runtime else "unknown"] += 1
-        if len(components) > 9:
-            raise ValueError("too many components for display")
-        return (f"DEP A{installation['activated']} S{installation['staged']} U{installation['unavailable']} ?{installation['unknown']}",
+            name = component["name"]
+            if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name) or name in names:
+                raise ValueError("invalid component name")
+            names.add(name)
+            installation[component["installation_state"]] += 1
+            runtime[component["runtime_state"]] += 1
+        prefix = "OLD" if age > REMOTE_STATUS_STALE_SECONDS else "DEP"
+        return (f"{prefix} A{installation['activated']} S{installation['staged']} U{installation['unavailable']} ?{installation['unknown']}",
                 f"H{runtime['healthy']} B{runtime['unhealthy']} N{runtime['not_applicable']} ?{runtime['unknown']}")
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError, KeyError):
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
         return "DEP unavailable", "status unknown"
 
 
@@ -285,13 +304,16 @@ def usb_count() -> int:
     return count
 
 
-def i2c_addresses() -> list[str]:
-    output = run(["i2cdetect", "-y", "1"], timeout=1.5)
-    addresses: list[str] = []
-    for token in output.split():
-        if re.fullmatch(r"[0-9a-fA-F]{2}", token):
-            addresses.append(token.lower())
-    return sorted(set(addresses))
+def i2c_addresses(root: Path = Path("/sys/bus/i2c/devices")) -> list[str]:
+    """Only kernel-enumerated devices on bus 1; never scan the live bus."""
+    addresses = set()
+    for path in root.glob("1-*"):
+        match = re.fullmatch(r"1-([0-9a-fA-F]{4})", path.name)
+        if match:
+            address = int(match.group(1), 16)
+            if 0x03 <= address <= 0x77:
+                addresses.add(f"{address:02x}")
+    return sorted(addresses)
 
 
 def rfid_state() -> str:
@@ -309,21 +331,36 @@ def rfid_state() -> str:
     return "rf-none"
 
 
-def journal_counts() -> tuple[int, int, str]:
-    err = run(["journalctl", "--since", "-15min", "-p", "err", "--no-pager", "-q", "-n", "200"], timeout=2.5)
-    warn = run(["journalctl", "--since", "-15min", "-p", "warning", "--no-pager", "-q", "-n", "300"], timeout=2.5)
-    last = ""
-    lines = [line for line in warn.splitlines() if line.strip()]
-    if lines:
-        last_line = lines[-1]
-        parts = last_line.split()
-        if len(parts) >= 5:
-            last = parts[4].split("[", 1)[0].rstrip(":")
-        else:
-            match = re.search(r"\s([\w@_.-]+)(?:\[\d+\])?:", last_line)
-            if match:
-                last = match.group(1)
-    return len([line for line in err.splitlines() if line.strip()]), len(lines), last or "none"
+def fault_summary(path: Path = Path("/run/gway-fault-retention/summary.json"), *, now=None) -> tuple[str, str]:
+    """Consume only the recorder's public aggregate, not its private DB/journal."""
+    try:
+        parent = path.parent.lstat()
+        if not stat.S_ISDIR(parent.st_mode) or parent.st_mode & 0o022:
+            raise ValueError("unsafe summary directory")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != parent.st_uid
+                    or info.st_mode & 0o022 or info.st_size > 1024):
+                raise ValueError("unsafe fault summary")
+            raw = stream.read(1025)
+        if len(raw) > 1024:
+            raise ValueError("summary exceeds bound")
+        data = json.loads(raw)
+        if (data.get("schema") != "gway-remote/fault-summary/v1"
+                or data.get("node") != socket.gethostname().split(".")[0]
+                or data.get("window_seconds") != 900
+                or type(data.get("fault_count")) is not int
+                or not 0 <= data["fault_count"] <= 20000
+                or type(data.get("observed_at_epoch")) is not int):
+            raise ValueError("invalid fault summary")
+        age = (time.time() if now is None else now) - data["observed_at_epoch"]
+        if age < -5:
+            raise ValueError("future fault observation")
+        return (compact(f"FAULT {data['fault_count']} 15m"),
+                "last known" if age > 180 else "retained faults")
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        return "FAULT unknown", "no observation"
 
 
 def pending_todos(path: Path = DEFAULT_TODO_FILE) -> int:
@@ -366,13 +403,14 @@ def collect_snapshot() -> Snapshot:
     iface, ip_addr, reachable = primary_route()
     root_pct, root_free = disk_usage_label(Path("/"))
     home_pct, home_free = disk_usage_label(Path.home())
-    err_count, warn_count, last_log = journal_counts()
+    fault_lines = fault_summary()
     wifi_line1, wifi_line2 = wifi_summary()
     return Snapshot(
         hostname=hostname, role=role, iface=iface, ip_addr=ip_addr,
         reachable=reachable, load1=os.getloadavg()[0], ram_pct=memory_percent(),
         root_pct=root_pct, root_free=root_free, home_pct=home_pct, home_free=home_free,
-        err_count=err_count, warn_count=warn_count, last_log=last_log,
+        err_count=None, warn_count=None, last_log=None,
+        fault_lines=fault_lines,
         addrs=i2c_addresses(), camera_count=len(list(Path("/dev").glob("video*"))),
         throttle=throttle_label(),
         wifi_line1=wifi_line1, wifi_line2=wifi_line2,

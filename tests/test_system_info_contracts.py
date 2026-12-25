@@ -56,6 +56,66 @@ def test_publishing_preserves_lockfile_protocol(tmp_path):
     assert data["frame_count"] == len(frames)
 
 
+def test_generated_publication_does_not_rewrite_unchanged_frames(tmp_path):
+    frames = formatting.build_frames(sample())
+    publishing.publish(tmp_path, frames=frames)
+    paths = [tmp_path / n for n in ("lcd-rotation.script", "lcd-channels.lck", "lcd-system-info.json")]
+    before = [(p.stat().st_ino, p.stat().st_mtime_ns, p.read_bytes()) for p in paths]
+    publishing.publish(tmp_path, frames=frames)
+    assert [(p.stat().st_ino, p.stat().st_mtime_ns, p.read_bytes()) for p in paths] == before
+    publishing.publish(tmp_path, frames=formatting.build_frames(sample(cpu_temp="55C")))
+    assert paths[0].read_bytes() != before[0][2]
+    assert paths[1].stat().st_ino == before[1][0]
+    assert paths[2].read_bytes() != before[2][2]
+
+
+def test_passive_i2c_inventory_does_not_probe_hardware(tmp_path, monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("No active I2C scan during LCD refresh")
+    monkeypatch.setattr(collectors.subprocess, "run", forbidden)
+    for name in ("1-0027", "1-0068", "0-0030", "1-00ff", "i2c-1"):
+        (tmp_path / name).mkdir()
+    assert collectors.i2c_addresses(tmp_path) == ["27", "68"]
+
+
+def test_fault_summary_reads_only_bounded_aggregate(tmp_path, monkeypatch):
+    monkeypatch.setattr(collectors.socket, "gethostname", lambda: "gway-001")
+    def forbidden(*args, **kwargs):
+        raise AssertionError("No journal or Remote subprocess")
+    monkeypatch.setattr(collectors.subprocess, "run", forbidden)
+    path = tmp_path / "summary.json"
+    assert collectors.fault_summary(path, now=1000) == ("FAULT unknown", "no observation")
+    data = {"schema": "gway-remote/fault-summary/v1", "node": "gway-001",
+            "observed_at_epoch": 1000, "window_seconds": 900, "fault_count": 3}
+    path.write_text(json.dumps(data))
+    path.chmod(0o644)
+    assert collectors.fault_summary(path, now=1050) == ("FAULT 3 15m", "retained faults")
+    assert collectors.fault_summary(path, now=1200) == ("FAULT 3 15m", "last known")
+    data["fault_count"] = -1
+    path.write_text(json.dumps(data))
+    assert collectors.fault_summary(path, now=1050) == ("FAULT unknown", "no observation")
+    assert formatting.build_frames(sample(fault_lines=("FAULT 3 15m", "retained faults")))[-1].key == "logs"
+
+
+def test_runtime_rotation_does_not_duplicate_legacy_generated_frames(tmp_path):
+    from datetime import datetime, timezone
+    from scripts.gway.lcd_engine import lockfiles
+    runtime = tmp_path / "runtime"
+    legacy = tmp_path / "legacy"
+    custom = tmp_path / "custom"
+    runtime.mkdir()
+    legacy.mkdir()
+    custom.mkdir()
+    publishing.publish(runtime, frames=formatting.build_frames(sample()))
+    publishing.publish(legacy, frames=formatting.build_frames(sample(hostname="old")))
+    (custom / "lcd-rotation.script").write_text('frame "CUSTOM" "kept"\n')
+    payloads = lockfiles.load_rotation_script([runtime, legacy, custom],
+                now=datetime.now(timezone.utc), skip_generated_dirs=(legacy,))
+    assert len(payloads) == 6
+    assert payloads[-1].line1 == "CUSTOM"
+    assert not any("old" in p.line1 for p in payloads)
+
+
 def test_dry_run_never_creates_lockfiles(tmp_path):
     frames = formatting.build_frames(sample())
     publishing.publish(tmp_path, frames=frames, dry_run=True)
@@ -93,28 +153,60 @@ def test_command_runner_timeout_is_nonfatal(monkeypatch):
     assert collectors.run(["fake", "cmd"], timeout=0.01) == ""
 
 
-def test_deployment_summary_distinguishes_evidence_and_runtime(monkeypatch):
-    from types import SimpleNamespace
-    monkeypatch.setattr(collectors.shutil, "which", lambda _: "/usr/bin/gway-remote")
-    data = {"schema": "gway-remote/status/v1", "components": [
-        {"deployment_evidence": {"schema_version": 1, "installation_state": "activated", "runtime_state": "unhealthy"}},
-        {"deployment_evidence": {"schema_version": 1, "installation_state": "staged", "runtime_state": "not_applicable"}},
-        {"deployment_evidence": {"schema_version": 1, "installation_state": "unknown", "runtime_state": "healthy"}},
-        {"deployment_evidence": {"schema_version": 1, "installation_state": "unavailable", "runtime_state": "unknown"}},
+def _deployment_fixture():
+    return {"schema": collectors.REMOTE_STATUS_SCHEMA, "node": "gway-001",
+            "observed_at": "2026-01-01T00:00:00+00:00", "components": [
+        {"name": "remote", "installation_state": "activated", "runtime_state": "unhealthy"},
+        {"name": "bastion", "installation_state": "staged", "runtime_state": "not_applicable"},
+        {"name": "reports", "installation_state": "unknown", "runtime_state": "healthy"},
+        {"name": "other", "installation_state": "unavailable", "runtime_state": "unknown"},
     ]}
-    monkeypatch.setattr(collectors.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout=json.dumps(data)))
-    assert collectors.deployment_summary() == ("DEP A1 S1 U1 ?1", "H1 B1 N1 ?1")
 
 
-def test_deployment_summary_absent_or_failed(monkeypatch):
-    import subprocess
-    monkeypatch.setattr(collectors.shutil, "which", lambda _: None)
-    assert collectors.deployment_summary() is None
-    monkeypatch.setattr(collectors.shutil, "which", lambda _: "/usr/bin/gway-remote")
-    def timed_out(*args, **kwargs):
-        raise subprocess.TimeoutExpired(args[0], 20)
-    monkeypatch.setattr(collectors.subprocess, "run", timed_out)
-    assert collectors.deployment_summary() == ("DEP unavailable", "status unknown")
+def _write_snapshot(path, data):
+    path.write_text(json.dumps(data))
+    path.chmod(0o600)
+
+
+def test_deployment_summary_distinguishes_evidence_and_runtime(monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+    monkeypatch.setattr(collectors.socket, "gethostname", lambda: "gway-001")
+    def forbidden(*args, **kwargs):
+        raise AssertionError("LCD should never invoke Remote status")
+    monkeypatch.setattr(collectors.subprocess, "run", forbidden)
+    path = tmp_path / "snapshot.json"
+    _write_snapshot(path, _deployment_fixture())
+    assert collectors.deployment_summary(path, now=datetime(2026, 1, 1, 0, 1, tzinfo=timezone.utc)) == (
+        "DEP A1 S1 U1 ?1", "H1 B1 N1 ?1")
+    assert collectors.deployment_summary(path, now=datetime(2026, 1, 1, 0, 6, tzinfo=timezone.utc)) == (
+        "OLD A1 S1 U1 ?1", "H1 B1 N1 ?1")
+
+
+def test_deployment_summary_absent_invalid_or_symlink(monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+    monkeypatch.setattr(collectors.socket, "gethostname", lambda: "gway-001")
+    def forbidden(*args, **kwargs):
+        raise AssertionError("missing cache must not invoke Remote")
+    monkeypatch.setattr(collectors.subprocess, "run", forbidden)
+    path = tmp_path / "snapshot.json"
+    now = datetime(2026, 1, 1, 0, 1, tzinfo=timezone.utc)
+    unknown = ("DEP unavailable", "status unknown")
+    assert collectors.deployment_summary(path, now=now) == unknown
+    for key, value in (("schema", "wrong"), ("node", "other"), ("observed_at", "bad"),
+                       ("observed_at", "2026-01-01T10:00:00+00:00")):
+        data = _deployment_fixture()
+        data[key] = value
+        _write_snapshot(path, data)
+        assert collectors.deployment_summary(path, now=now) == unknown
+    data = _deployment_fixture()
+    data["components"][0]["runtime_state"] = "invented"
+    _write_snapshot(path, data)
+    assert collectors.deployment_summary(path, now=now) == unknown
+    path.unlink()
+    other = tmp_path / "other.json"
+    _write_snapshot(other, _deployment_fixture())
+    path.symlink_to(other)
+    assert collectors.deployment_summary(path, now=now) == unknown
 
 
 def test_wifi_summary_shows_connected_ssid_below_ap_status(monkeypatch):

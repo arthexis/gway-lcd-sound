@@ -27,6 +27,8 @@ def build_frames(snapshot: Snapshot) -> list[Frame]:
         frames.insert(5, Frame("power", compact(f"PWR {s.cpu_freq}"), compact(s.throttle)))
     if s.deployment_lines is not None:
         frames.append(Frame("deployments", *s.deployment_lines))
-    if s.err_count or s.warn_count:
+    if s.fault_lines is not None:
+        frames.append(Frame("logs", *s.fault_lines))
+    elif s.err_count or s.warn_count:
         frames.append(Frame("logs", compact(f"LOG e{s.err_count} w{s.warn_count}"), compact(f"last {s.last_log}")))
     return frames
