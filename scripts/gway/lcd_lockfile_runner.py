@@ -26,6 +26,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lcd_engine.model import Payload, EventPayload, ChannelState
 from lcd_engine.system_info.runtime import generated_runtime_dir
+from lcd_engine.priority import PriorityLease, high_priority, HIGH_NOTICE_LABELS
 from lcd_engine.rendering import clean_line, modal_row, scroll_segment
 from lcd_engine.scheduler import Scheduler, Selection
 from lcd_engine.interaction_host import Broker, Screen, load_registry, socket_path
@@ -188,7 +189,7 @@ def rank_scheduler_payloads(
     app: Payload | None, app_priority: int | None, reports: Payload | None,
 ) -> tuple[Payload | None, Payload | None, bool]:
     """Rank the two scheduler slots and identify alerts that suppress voice."""
-    urgent = notice if notice and notice.label in ("notice-critical", "notice-error") else None
+    urgent = notice if notice and notice.label in HIGH_NOTICE_LABELS else None
     minor = notice if notice and not urgent else None
     app_urgent = app if app_priority is not None and app_priority <= 1 else None
     app_minor = app if not app_urgent else None
@@ -561,7 +562,7 @@ class Runner:
         monotonic = time.monotonic()
         self.maintain_notices(now, monotonic)
         notice = notice_payload([*self.lock_dirs, backup_directory()], now=now, monotonic=monotonic)
-        urgent = notice if notice and notice.label in ("notice-critical", "notice-error") else None
+        urgent = notice if notice and notice.label in HIGH_NOTICE_LABELS else None
         voice = read_voice(self.lock_dirs, monotonic)
         if voice and not warning and not urgent:
             line1 = "CODEX VOICE ON" if voice.mode == "on" else "CODEX VOICE OFF"
@@ -675,12 +676,11 @@ class Runner:
         event_source: Path | None = None
         last_event: EventPayload | None = None
         was_modal = False
+        was_priority = False
+        priority_lease = PriorityLease(self.system_info_runtime if not getattr(self.args, "dry_run", False) else None)
         try:
             while not STOP:
                 self.maintain_notices(now_utc(), time.monotonic())
-                # Refresh independently of rotation and modal/priority screens.
-                if self.agent_console.available():
-                    self.agent_console.refresh_if_due()
                 broker = self.interactive
                 if broker is not None and not broker.thread.is_alive():
                     log("lcd-interaction-stopped")
@@ -703,6 +703,7 @@ class Runner:
                             self.reports_offset += 1
                     modal = broker.modal_screen()
                     if modal is not None:
+                        priority_lease.update(True)
                         was_modal = True
                         step = int(time.monotonic() / max(self.args.poll_seconds, .05))
                         self.render_interactive(
@@ -716,17 +717,35 @@ class Runner:
                         event_payload = None
                         was_modal = False
                     if broker.frozen():
+                        # A normal button press freezes frame identity, not
+                        # background collection; an existing priority does.
+                        priority_lease.update(was_priority)
+                        if not was_priority and self.agent_console.available():
+                            self.agent_console.refresh_if_due()
                         self.wait_frame()
                         continue
                 if self.args.stop_embedded:
                     self.stop_embedded_if_due()
                 now = now_utc()
-                self.load_channels(now)
-                self.configure_order()
-                if normal_payload is None:
-                    normal_payload = self.current_payload(now)
+                monotonic = time.monotonic()
                 runner = active_runner_payload(self.lock_dirs, now=now, excluded=self.dismissed)
-                event = self.active_event(now) if runner is None else None
+                notice = notice_payload([*self.lock_dirs, backup_directory()], now=now, monotonic=monotonic,
+                                        excluded=self.dismissed)
+                message = broker.selected_message() if broker else None
+                priority = high_priority(notice, runner, message.priority if message else None)
+                priority_lease.update(priority)
+                if not priority:
+                    if was_priority:
+                        normal_payload = None
+                        scheduler = new_scheduler()
+                    if self.agent_console.available():
+                        self.agent_console.refresh_if_due()
+                    self.load_channels(now)
+                    self.configure_order()
+                    if normal_payload is None:
+                        normal_payload = self.current_payload(now)
+                was_priority = priority
+                event = self.active_event(now) if not priority else None
                 if event is None:
                     event_payload = None
                     event_source = None
@@ -736,12 +755,8 @@ class Runner:
                     event_source = event.source
                     event_payload = self.event_payload(event)
                     last_event = event
-                monotonic = time.monotonic()
-                notice = notice_payload([*self.lock_dirs, backup_directory()], now=now, monotonic=monotonic,
-                                        excluded=self.dismissed)
                 reports = reports_payload(self.lock_dirs, now=now, monotonic=monotonic,
-                                          offset=self.reports_offset) if not runner and not event else None
-                message = broker.selected_message() if broker else None
+                                          offset=self.reports_offset) if not priority and not event else None
                 app = (Payload(*message.screen.lines, label="interactive",
                                generation=message.screen.key) if message else None)
                 ranked_runner, ranked_event, urgent = rank_scheduler_payloads(
@@ -750,7 +765,7 @@ class Runner:
                 )
                 choice = scheduler.tick(
                     now=now, monotonic=monotonic,
-                    runner=ranked_runner, event=ranked_event, normal=normal_payload,
+                    runner=ranked_runner, event=ranked_event, normal=normal_payload or clock_payload(),
                 )
                 warning = self.undervoltage_payload()
                 voice = read_voice(self.lock_dirs, monotonic)
@@ -786,6 +801,7 @@ class Runner:
                     event_payload = None
                 self.wait_frame()
         finally:
+            priority_lease.update(False)
             if self.interactive:
                 self.interactive.close()
             self.cleanup_pid_files()

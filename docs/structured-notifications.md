@@ -18,14 +18,31 @@ underlying event retains full repository, issue, node and invocation identity.
   continuation pages and fleet retains long service-name pages. Full deployment
   repository identity remains in the structured event and stored episode.
 - Hardware undervoltage > critical notices > operational error notices >
-  action runner / transient overlays > important notices > Reports charging
+  active backup / urgent interactive overlays / action runner > important notices > Reports charging
   carousel > normal display. Nonurgent notices never block high-priority
   operational overlays. All notices have bounded TTL (5..300 seconds).
 - Pages within the same episode rotate every 5 seconds. Notices of the same
   severity rotate fairly; a critical active incident may preempt normal
-  displays until recovered/expired. No frame rotation triggers sound.
+  displays until recovered/expired. Active backup phases include ADMISSION
+  and BASE IMAGE before capture; they preempt ordinary important notices.
+  No frame rotation triggers sound.
 - One sound only per genuine durable producer state transition, never by LCD
   refresh, page change, network retry or recovery from an overlay.
+
+## Foreground priority and background work
+
+When an active backup, critical/error notice, urgent interactive overlay,
+runner lock or modal owns the foreground, suspend ordinary periodic
+AgentOps status, base rotation collection and Reports reads. The renderer
+publishes a private tmpfs lease renewed every five seconds, expiring after
+15 seconds. The system-info timer checks it (and existing notice/runner
+identity) before collection. Explicit diagnostic previews remain available.
+No persistent fallback, new timer, or process kill. A running refresh may
+finish; no additional refresh begins until the priority clears. Normal
+rotation resumes after release/expiry, including unexpected renderer exit.
+GPIO input, undervoltage checks, independent sound, and all Box safety
+admission remain independent. An ordinary button freeze does not by itself
+suppress the background.
 
 ## Data contract
 

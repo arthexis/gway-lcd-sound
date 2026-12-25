@@ -36,7 +36,7 @@ SERVICE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}\Z")
 EPISODE = re.compile(r"[A-Za-z0-9:_-]{1,80}\Z")
 REASON = re.compile(r"[A-Z][A-Z0-9_]{0,31}\Z")
 
-BACKUP_PHASES = {"prepare": "PREP", "capture": "CAPTURE", "database": "DB SNAP",
+BACKUP_PHASES = {"admission": "ADMISSION", "base": "BASE IMAGE", "prepare": "PREP", "capture": "CAPTURE", "database": "DB SNAP",
                  "assemble": "ASSEMBLE", "copy": "COPY", "check": "CHECK",
                  "offline": "OFFLINE", "recheck": "RECHECK"}
 BACKUP_TERMINALS = {"completed": "verified", "failed": "failed", "interrupted": "interrupted"}
@@ -384,7 +384,9 @@ def read_notices(lock_dirs, *, now=None, excluded=(), include_generation=False):
                 doc, expiry = _record(raw)
                 if not now < expiry <= now + timedelta(seconds=301):
                     continue
-                item = (PRIORITY[doc["severity"]], _identity(doc), doc, path)
+                rank = (1.5 if doc["system"] == "backup" and doc["state"] == "active"
+                        else PRIORITY[doc["severity"]])
+                item = (rank, _identity(doc), doc, path)
                 found.append((*item, generation) if include_generation else item)
             except (OSError, ValueError, TypeError):
                 continue

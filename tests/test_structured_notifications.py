@@ -262,6 +262,8 @@ def test_backup_transfer_terminal_and_preemption(tmp_path):
     active = backup(done_bytes=18_000_000_000, total_bytes=78_000_000_000)
     assert render(active)[1] == ("CHECK 23%", "18G/78G 00:25")
     assert render(backup("copy"))[1][0] == "COPY ..."
+    assert render(backup("admission"))[1][0] == "ADMISSION ..."
+    assert render(backup("base"))[1][0] == "BASE IMAGE ..."
     assert render(backup(done_bytes=10, total_bytes=10))[1][0] == "CHECK 99%"
     path = store_notice(tmp_path, active, now=NOW)
     later = NOW + timedelta(seconds=20)

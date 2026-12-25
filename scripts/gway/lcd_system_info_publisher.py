@@ -10,6 +10,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lcd_engine.system_info import collectors, formatting, publishing
 from lcd_engine.system_info.model import Frame
 from lcd_engine.system_info.runtime import generated_runtime_dir
+from lcd_engine.priority import paused, high_priority
+from lcd_engine.lockfiles import active_runner_payload
+from lcd_engine.notifications import backup_directory, current_payload
+from datetime import datetime, timezone
+import time
 
 DEFAULT_LOCK_DIR = collectors.DEFAULT_LOCK_DIR
 ROTATION_SCRIPT_NAME = publishing.ROTATION_SCRIPT_NAME
@@ -47,6 +52,15 @@ def main() -> int:
         directory = Path(args.lock_dir).expanduser() if args.lock_dir else generated_runtime_dir()
         if directory is None:
             return 0  # No volatile runtime; never fall back to SD.
+        if not args.lock_dir:
+            # Notice/runner read closes the small gap before the renderer
+            # publishes its generic foreground lease. No deep collectors.
+            now = datetime.now(timezone.utc)
+            dirs = [DEFAULT_LOCK_DIR, backup_directory()]
+            if paused(directory) or high_priority(
+                    current_payload(dirs, now=now, monotonic=time.monotonic()),
+                    active_runner_payload([DEFAULT_LOCK_DIR], now=now)):
+                return 0
         frames = publish(directory)
         if not args.lock_dir:
             return 0  # Timer refreshes are silent; explicit previews remain readable.
