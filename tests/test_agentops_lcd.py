@@ -30,8 +30,9 @@ def test_idle_full_unknown_and_stale_budget():
     assert frame({"admission": None}).line2 == "Status unknown"
     assert frame(data(), 0).line1 == "AGENT OPS 0/3"
     assert frame(data(), 0).line2 == "Hold for voice"
-    assert frame(data(), 2, now=NOW).line2 == "5H:0% W:?"
-    assert frame(data(), 2, now=NOW+timedelta(minutes=16)).line2 == "5H:? W:?"
+    assert frame(data(), 2, now=NOW).line1 == "5H0% LE?"
+    assert frame(data(), 2, now=NOW).line2 == "W? LE?"
+    assert frame(data(), 2, now=NOW+timedelta(minutes=16)).line1 == "5H? LE?"
     assert frame(data(3, False), 1).line2 == "Capacity full"
     assert frame(data(1, False)).line2 == "Admission busy"
 
@@ -45,19 +46,38 @@ def test_plan_specific_na_and_linear_expected_usage():
     doc["budget_pacing"] = {"five_hour": {"actual_used_percent": None,
         "linear_expected_used_percent": None}, "weekly": {"actual_used_percent": 25,
         "linear_expected_used_percent": 50}}
-    assert frame(doc, 2, now=NOW).line2 == "5H:N/A W:75%"
-    assert frame(doc, 3, now=NOW).line2 == "W U25% LE50%"
-    assert frame(doc, 2, now=NOW+timedelta(minutes=16)).line2 == "5H:N/A W:?"
+    assert frame(doc, 2, now=NOW).line2 == "5HNA W75% LE50%"
+    assert frame(doc, 2, now=NOW+timedelta(minutes=16)).line2 == "5HNA W? LE?"
     assert frame(doc, 3, now=NOW+timedelta(minutes=16)).line2 == "Hold for voice"
     doc["quota"] = {"plan": None, "applicable_windows": None}
-    assert frame(doc, 2, now=NOW).line2 == "5H:? W:75%"
+    assert frame(doc, 2, now=NOW).line1 == "5H? LE?"
+    assert frame(doc, 2, now=NOW).line2 == "W75% LE50%"
     doc["quota"] = {"plan": "plus", "applicable_windows": ["five_hour", "weekly"]}
     doc["budget"]["five_hour"] = {"available": True, "remaining_percent": 60,
         "observed_at": NOW.isoformat(), "resets_at": (NOW + timedelta(hours=2)).isoformat()}
     doc["budget_pacing"]["five_hour"] = {"actual_used_percent": 40, "linear_expected_used_percent": 60}
-    assert frame(doc, 2, now=NOW).line2 == "5H:60% W:75%"
-    assert frame(doc, 3, now=NOW).line2 == "5H U40% LE60%"
-    assert frame(doc, 4, now=NOW).line2 == "W U25% LE50%"
+    assert frame(doc, 2, now=NOW).line1 == "5H60% LE60%"
+    assert frame(doc, 2, now=NOW).line2 == "W75% LE50%"
+    assert frame(doc, 3, now=NOW).line2 == "Hold for voice"
+
+
+def test_inline_budget_width_and_unknown_pacing():
+    doc = data()
+    doc["quota"] = {"plan": "prolite", "applicable_windows": ["weekly"]}
+    doc["budget"]["five_hour"] = {"available": False, "applicable": False}
+    doc["budget"]["weekly"] = {"available": True, "remaining_percent": 100,
+        "observed_at": NOW.isoformat(), "resets_at": (NOW+timedelta(minutes=1)).isoformat()}
+    doc["budget_pacing"] = {"weekly": {"actual_used_percent": 0,
+                                     "linear_expected_used_percent": 100}}
+    page = frame(doc, 2, now=NOW)
+    assert len(page.line1) <= 16 and len(page.line2) <= 16
+    assert page.line2 == "5HNA W100 LE100"
+    doc["budget_pacing"]["weekly"]["actual_used_percent"] = 17
+    assert frame(doc, 2, now=NOW).line2 == "5HNA W100% LE?"
+    doc["budget"]["weekly"]["remaining_percent"] = 93
+    doc["budget_pacing"]["weekly"] = {"actual_used_percent": 7,
+                                     "linear_expected_used_percent": 12.75}
+    assert frame(doc, 2, now=NOW).line2 == "5HNA W93% LE12%"
 
 
 def test_eight_actual_slots_and_all_live_reservations_are_visible():
@@ -98,6 +118,7 @@ def test_status_cache_is_bounded_and_nonblocking(tmp_path):
     assert c.payload().line2 == "Status unknown"
     gate.set()
     assert c.done.wait(2)
+    assert c.payload().line1 == "5H? LE?"
     assert c.payload().line1 == "AGENT OPS 0/3"
     assert len(calls) == 1
     clock[0] = 121
