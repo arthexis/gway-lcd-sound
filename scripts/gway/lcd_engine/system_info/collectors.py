@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -84,34 +85,52 @@ def systemctl_active(unit: str, *, user: bool = False) -> bool:
     return run(command, timeout=1.5).strip() == "active"
 
 
-def deployment_summary() -> tuple[str, str] | None:
-    executable = shutil.which("gway-remote")
-    if not executable:
-        return None
+REMOTE_STATUS_SCHEMA = "gway-remote/local-status-snapshot/v1"
+REMOTE_STATUS_MAX_BYTES = 32768
+REMOTE_STATUS_STALE_SECONDS = 300
+
+
+def deployment_summary(path: Path | None = None, *, now: datetime | None = None) -> tuple[str, str]:
+    """Read only the owner's last deep observation; never trigger a probe."""
+    if path is None:
+        path = Path("/run/user") / str(os.getuid()) / "gway-remote-local-status.json"
     try:
-        result = subprocess.run([executable, "status", "--json"], capture_output=True,
-                                text=True, check=True, timeout=20)
-        report = json.loads(result.stdout)
-        if report.get("schema") != "gway-remote/status/v1":
-            raise ValueError("unexpected status schema")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as source:
+            info = os.fstat(source.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077 or info.st_size > REMOTE_STATUS_MAX_BYTES):
+                raise ValueError("invalid snapshot file")
+            raw = source.read(REMOTE_STATUS_MAX_BYTES + 1)
+        if len(raw) > REMOTE_STATUS_MAX_BYTES:
+            raise ValueError("snapshot too large")
+        report = json.loads(raw)
+        if (report.get("schema") != REMOTE_STATUS_SCHEMA
+                or report.get("node") != socket.gethostname().split(".")[0]):
+            raise ValueError("unexpected snapshot schema or node")
+        observed = datetime.fromisoformat(report["observed_at"].replace("Z", "+00:00"))
+        if observed.tzinfo is None:
+            raise ValueError("naive observation")
+        age = ((now or datetime.now(timezone.utc)) - observed).total_seconds()
+        if age < -5:
+            raise ValueError("future observation")
         components = report["components"]
-        if not isinstance(components, list) or not components:
-            raise ValueError("missing components")
+        if not isinstance(components, list) or not 1 <= len(components) <= 9:
+            raise ValueError("invalid components")
         installation = {key: 0 for key in ("activated", "staged", "unavailable", "unknown")}
         runtime = {key: 0 for key in ("healthy", "unhealthy", "not_applicable", "unknown")}
+        names = set()
         for component in components:
-            evidence = component.get("deployment_evidence")
-            if not isinstance(evidence, dict) or evidence.get("schema_version") != 1:
-                evidence = {}
-            state = evidence.get("installation_state")
-            installation[state if state in installation else "unknown"] += 1
-            state = evidence.get("runtime_state")
-            runtime[state if state in runtime else "unknown"] += 1
-        if len(components) > 9:
-            raise ValueError("too many components for display")
-        return (f"DEP A{installation['activated']} S{installation['staged']} U{installation['unavailable']} ?{installation['unknown']}",
+            name = component["name"]
+            if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name) or name in names:
+                raise ValueError("invalid component name")
+            names.add(name)
+            installation[component["installation_state"]] += 1
+            runtime[component["runtime_state"]] += 1
+        prefix = "OLD" if age > REMOTE_STATUS_STALE_SECONDS else "DEP"
+        return (f"{prefix} A{installation['activated']} S{installation['staged']} U{installation['unavailable']} ?{installation['unknown']}",
                 f"H{runtime['healthy']} B{runtime['unhealthy']} N{runtime['not_applicable']} ?{runtime['unknown']}")
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError, KeyError):
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
         return "DEP unavailable", "status unknown"
 
 
