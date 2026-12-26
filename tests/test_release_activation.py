@@ -144,7 +144,7 @@ esac
 
     def test_held_observation_pending_and_staging_are_never_repaired(self):
         observe = self.observation()
-        for path in (self.layout.journal, self.layout.marker):
+        for path in (self.layout.journal, self.layout.marker, self.prefix / pre.PRUNE_PENDING):
             activation.private_bytes(path, b"interrupted")
             with self.assertRaisesRegex(ValueError, "pending"), observe():
                 self.fail("pending obligation")

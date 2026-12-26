@@ -21,6 +21,9 @@ class ReleasePruneTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name)
+        env = patch.dict(os.environ, HOME=str(self.home))
+        env.start()
+        self.addCleanup(env.stop)
         self.root = self.home / ".local/share" / prune.OWNER
         # Root-managed paths are isolated fixtures; no actual host inspection.
         system = self.home / "system"
@@ -87,6 +90,53 @@ class ReleasePruneTests(unittest.TestCase):
         self.assertTrue(outside.exists())
         self.assertTrue((self.releases / self.old).exists())
 
+
+    def test_interruption_leaves_intent_after_removal(self):
+        remove = prune.shutil.rmtree
+        def crash(path):
+            remove(path)
+            os._exit(17)
+
+        pid = os.fork()
+        if not pid:
+            try:
+                crash.avoids_symlink_attacks = remove.avoids_symlink_attacks
+                with patch.object(prune.shutil, "rmtree", crash):
+                    prune.execute(self.root)
+            finally:
+                os._exit(2)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 17)
+        self.assertFalse((self.releases / self.old).exists())
+        marker = self.root / prune.PRUNE_PENDING
+        before = marker.read_bytes()
+        self.assertEqual(json.loads(before)["candidate"]["name"], self.old)
+        self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(prune.inventory(self.root)["status"], "blocked")
+        self.assertEqual(prune.execute(self.root)["status"], "blocked")
+        self.assertEqual(marker.read_bytes(), before)
+
+    def test_direct_writer_excludes_reader_and_refuses_false_success(self):
+        def unchanged(path):
+            with self.assertRaises(prune.LockBusy), sys.modules["deployment_lock"].observation_lock(self.home):
+                self.fail("reader entered during deletion")
+            self.assertTrue((self.root / prune.PRUNE_PENDING).exists())
+        unchanged.avoids_symlink_attacks = True
+        with patch.object(prune.shutil, "rmtree", unchanged):
+            result = prune.execute(self.root)
+        self.assertEqual(result["deleted"], [])
+        self.assertTrue(result["errors"])
+        self.assertTrue((self.root / prune.PRUNE_PENDING).exists())
+        self.assertTrue((self.releases / self.old).exists())
+
+    def test_interrupted_partial_tree_is_never_retried(self):
+        def partial(path):
+            (path / "marker").unlink()
+            raise OSError("interrupted")
+        partial.avoids_symlink_attacks = True
+        with patch.object(prune.shutil, "rmtree", partial):
+            self.assertEqual(prune.execute(self.root)["status"], "partial")
+        self.assertEqual(prune.execute(self.root)["status"], "blocked")
+        self.assertTrue((self.releases / self.old).is_dir())
 
     def pin(self, name):
         source = self.releases / name / "scripts/gway/sound.sh"
