@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from functools import wraps
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ import tempfile
 import uuid
 
 import release_preflight as pre
-from deployment_lock import verify as verify_lock
+from deployment_lock import open_lock, owner_lock, verify as verify_lock
 
 JOURNAL = "activation.pending.json"
 MARKER = "renderer-restart.pending"
@@ -300,6 +301,29 @@ def journal_layout(layout, journal):
     raise ValueError("unknown activation journal or different deployment layout")
 
 
+def held_writer(func):
+    """Direct Python callers share the verified outer CLI/Ansible lock."""
+    @wraps(func)
+    def guarded(layout, *args, **kwargs):
+        if layout.home != Path.home():
+            raise ValueError("unexpected writer home")
+        with owner_lock(layout.home) as fd:
+            def check():
+                verify_lock(layout.home)
+                with open_lock(layout.home) as named:
+                    if not os.path.samestat(os.fstat(fd), os.fstat(named)):
+                        raise ValueError("deployment lock changed during transaction")
+            check()
+            pre.owner_path(layout.home, layout.prefix)
+            if pre.info(layout.prefix / pre.PRUNE_PENDING) is not None:
+                raise ValueError("pending prune; reconcile before deployment")
+            result = func(layout, *args, **kwargs)
+            check()
+            return result
+    return guarded
+
+
+@held_writer
 def recover(layout):
     raw = state_bytes(layout.journal)
     if raw is None:
@@ -316,6 +340,7 @@ def recover(layout):
             raise ValueError("activation compensation did not restore the snapshot")
     if state_bytes(layout.journal) != raw:
         raise ValueError("activation journal changed during recovery")
+    verify_lock(layout.home)
     remove_record(layout.journal)
     return True
 
@@ -388,6 +413,7 @@ def renderer_active(layout):
     return values["ActiveState"] == "active"
 
 
+@held_writer
 def restart_renderer(layout):
     if state_bytes(layout.marker) != MARKER_BYTES:
         raise ValueError("invalid renderer restart obligation")
@@ -399,9 +425,11 @@ def restart_renderer(layout):
                    capture_output=True, timeout=15)
     if state_bytes(layout.marker) != MARKER_BYTES:
         raise ValueError("renderer restart obligation changed during verification")
+    verify_lock(layout.home)
     remove_record(layout.marker)
 
 
+@held_writer
 def finish_renderer(layout, target):
     """A handler may discharge only the verified, committed release's obligation."""
     layout.validate()
@@ -416,6 +444,7 @@ def finish_renderer(layout, target):
     return {"renderer_restarted": True, "release": str(target)}
 
 
+@held_writer
 def activate(layout, target, *, no_restart=False, defer_restart=False, profile="auto"):
     layout.validate()
     pre.check_profile(profile, layout.prefix, layout.unit)
@@ -466,6 +495,7 @@ def activate(layout, target, *, no_restart=False, defer_restart=False, profile="
         # A crash after this point leaves only the explicit renderer obligation.
         if state_bytes(layout.journal) != journal_bytes:
             raise ValueError("activation journal changed before commit")
+        verify_lock(layout.home)
         remove_record(layout.journal)
     else:
         verify_active(layout, target)

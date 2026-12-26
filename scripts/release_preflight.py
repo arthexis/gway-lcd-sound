@@ -17,6 +17,7 @@ import sys
 import tarfile
 import tempfile
 
+PRUNE_PENDING = "prune.pending.json"
 COMMANDS = {
     "lcd-lockfile-runner": "lcd_lockfile_runner.py",
     "lcd-system-info-publisher": "lcd_system_info_publisher.py",
@@ -293,6 +294,8 @@ def paths(home, prefix, bin_dir, unit_dir, man_dir=None, *, canonical=False):
     owner_path(home, releases)
     pointer(releases, "current")
     pointer(releases, "previous")
+    if info(prefix / PRUNE_PENDING) is not None:
+        raise ValueError("pending prune; reconcile before deployment")
     pending = prefix / "renderer-restart.pending"
     entry = info(pending)
     if entry is not None:

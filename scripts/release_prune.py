@@ -11,9 +11,11 @@ import stat
 import sys
 
 if __package__:
-    from .release_preflight import LOCAL_NAME as NAME, LEGACY_NAME, canonical_paths, owner_path, pointer as release_pointer, COMMANDS, PUBLIC, OBSERVER, MANPAGE
+    from .deployment_lock import LockBusy, owner_lock, verify
+    from .release_preflight import PRUNE_PENDING, LOCAL_NAME as NAME, LEGACY_NAME, canonical_paths, owner_path, pointer as release_pointer, COMMANDS, PUBLIC, OBSERVER, MANPAGE
 else:
-    from release_preflight import LOCAL_NAME as NAME, LEGACY_NAME, canonical_paths, owner_path, pointer as release_pointer, COMMANDS, PUBLIC, OBSERVER, MANPAGE
+    from deployment_lock import LockBusy, owner_lock, verify
+    from release_preflight import PRUNE_PENDING, LOCAL_NAME as NAME, LEGACY_NAME, canonical_paths, owner_path, pointer as release_pointer, COMMANDS, PUBLIC, OBSERVER, MANPAGE
 
 OWNER = "gway-lcd-sound"
 HAS_PREVIOUS = True
@@ -161,10 +163,19 @@ def local_command_pins(root, releases):
 
 
 def inventory(root: Path) -> dict:
+    return _inventory(root, None)
+
+
+def _inventory(root, intent):
     report = {"owner": OWNER, "root": str(root), "dry_run": True,
               "protected": [], "candidates": [], "legacy": [], "errors": []}
     try:
         directory(root)
+        if intent is None:
+            if entry(root / PRUNE_PENDING) is not None:
+                raise ValueError("pending prune; reconcile before deployment")
+        else:
+            _check_intent(root, intent)
         for name, reason in (("activation.pending.json", "interrupted activation journal"),
                              ("renderer-restart.pending", "pending renderer restart")):
             if entry(root / name) is not None:
@@ -222,6 +233,67 @@ def inventory(root: Path) -> dict:
 
 
 def execute(root: Path, *, limit: int = LIMIT) -> dict:
+    home = Path.home()
+    if root != canonical_paths(home)[0]:
+        raise ValueError("expected canonical release root")
+    with owner_lock(home):
+        owner_path(home, root)
+        return _execute_locked(home, root, limit)
+
+
+def _sync(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _check_intent(root, intent):
+    stamp, data = intent
+    path = root / PRUNE_PENDING
+    info = path.lstat()
+    if (not os.path.samestat(stamp, info) or stamp.st_ctime_ns != info.st_ctime_ns
+            or info.st_nlink != 1 or info.st_size != len(data) or path.read_bytes() != data):
+        raise ValueError("prune intent changed")
+
+
+def _remove(home, root, fresh, candidate):
+    verify(home)
+    if (home != Path.home() or root != canonical_paths(home)[0]
+            or fresh["errors"] or candidate not in fresh["candidates"]
+            or not NAME.fullmatch(candidate["name"])):
+        raise ValueError("unexpected prune candidate")
+    path = root / "releases" / candidate["name"]
+    marker = root / PRUNE_PENDING
+    data = json.dumps({"schema": 1, "candidate": candidate,
+                       "protected": fresh["protected"]}, sort_keys=True).encode()
+    fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(fd)
+        intent = os.fstat(fd), data
+    _sync(root)
+    if _inventory(root, intent) != fresh:
+        raise ValueError("release plan changed during prune")
+    verify(home)
+    info = directory(path)
+    if [info.st_dev, info.st_ino] != candidate["identity"]:
+        raise ValueError("release identity changed")
+    shutil.rmtree(path)
+    _sync(path.parent)
+    expected = dict(fresh, candidates=[item for item in fresh["candidates"] if item != candidate])
+    if entry(path) is not None or _inventory(root, intent) != expected:
+        raise ValueError("prune result unresolved")
+    verify(home)
+    _check_intent(root, intent)
+    marker.unlink()
+    _sync(root)
+
+
+def _execute_locked(home, root, limit):
+    verify(home)
     plan = inventory(root)
     receipt = {"owner": OWNER, "root": str(root), "dry_run": False,
                "status": "blocked", "protected": plan["protected"],
@@ -243,12 +315,8 @@ def execute(root: Path, *, limit: int = LIMIT) -> dict:
         if match != candidate:
             receipt["skipped"].append(candidate["name"])
             continue
-        path = root / "releases" / candidate["name"]
         try:
-            entry = directory(path)
-            if [entry.st_dev, entry.st_ino] != candidate["identity"]:
-                raise ValueError("release identity changed")
-            shutil.rmtree(path)
+            _remove(home, root, fresh, candidate)
             receipt["deleted"].append(candidate["name"])
         except (OSError, ValueError) as exc:
             receipt["errors"].append(f"{candidate['name']}: {type(exc).__name__}: {exc}")
@@ -294,10 +362,6 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if os.geteuid() == 0:
         parser.error("run as release owner, not root")
-    if __package__:
-        from .deployment_lock import LockBusy, owner_lock
-    else:
-        from deployment_lock import LockBusy, owner_lock
     try:
         root = canonical_paths(Path.home())[0]
         with owner_lock(Path.home()):
