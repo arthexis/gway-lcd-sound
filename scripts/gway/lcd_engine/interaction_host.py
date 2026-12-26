@@ -23,6 +23,7 @@ import threading
 import time
 from secrets import token_urlsafe
 
+from .input_gpio import EdgeGPIO
 from .interaction import Interaction
 from .agentops import START, STOP
 
@@ -140,39 +141,6 @@ class Invocation:
     expires: float
 
 
-class EdgeGPIO:
-    """lgpio stable-edge callbacks, not sampled GPIO reads."""
-    def __init__(self, chip, pin, callback):
-        import lgpio
-        self.api = lgpio
-        self.pin = pin
-        self.handle = lgpio.gpiochip_open(chip)
-        self.callback = None
-        try:
-            lgpio.gpio_claim_alert(self.handle, pin, lgpio.BOTH_EDGES, lgpio.SET_PULL_UP)
-            lgpio.gpio_set_debounce_micros(self.handle, pin, 50000)
-            self.armed = lgpio.gpio_read(self.handle, pin) == 1
-
-            def edge(_chip, _pin, level, _tick):
-                if level not in (0, 1):
-                    return
-                if not self.armed:
-                    if level == 1:
-                        self.armed = True
-                    return
-                callback(level == 0)
-
-            self.callback = lgpio.callback(self.handle, pin, lgpio.BOTH_EDGES, edge)
-        except Exception:
-            self.close()
-            raise
-
-    def close(self):
-        if self.callback is not None:
-            self.callback.cancel()
-        self.api.gpiochip_close(self.handle)
-
-
 class Broker:
     def __init__(self, path, registry, *, sound=None, clock=time.monotonic):
         self.path = Path(path)
@@ -243,7 +211,8 @@ class Broker:
             self.listener.setblocking(False)
             self.selector.register(self.listener, selectors.EVENT_READ, "accept")
             if gpio_chip is not None:
-                self.gpio = EdgeGPIO(gpio_chip, gpio_pin, self.edge)
+                self.gpio = EdgeGPIO(gpio_chip, gpio_pin)
+                self.selector.register(self.gpio, selectors.EVENT_READ, "gpio")
             self.audio_thread = threading.Thread(target=self._audio, daemon=True)
             self.audio_thread.start()
             self.thread = threading.Thread(target=self._run, daemon=True)
@@ -256,14 +225,14 @@ class Broker:
         self.stop.set()
         self._wake()
         self.redraw.set()
+        if self.thread:
+            self.thread.join(timeout=2)
         if self.gpio:
             try:
                 self.gpio.close()
             except Exception:
                 pass
             self.gpio = None
-        if self.thread:
-            self.thread.join(timeout=2)
         if self.audio_thread:
             try:
                 self.cues.put_nowait(None)
@@ -672,6 +641,13 @@ class Broker:
                 timeout = None if deadline is None else max(0, deadline - now)
                 ready = self.selector.select(timeout)
                 with self.lock:
+                    # A queued release must precede the hold deadline, even
+                    # when IPC and both edges arrive in the same selector turn.
+                    if any(key.data == "gpio" for key, _ in ready):
+                        try:
+                            self.gpio.drain(self.edges, self.overflow)
+                        except queue.Full:
+                            self.overflow.set()
                     self._drain_edges()
                     now = self.clock()
                     self._decision(self.state.advance(now), now)
