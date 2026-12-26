@@ -142,6 +142,23 @@ esac
         with observe() as fresh:
             fresh("4" * 64)
 
+    def test_direct_writers_cannot_enter_observation_or_ignore_pending_prune(self):
+        import functools
+        observe = self.observation()
+        writers = [(activation.activate, self.old), (activation.recover,),
+                   (activation.finish_renderer, self.new), (activation.restart_renderer,)]
+        before = self.states()
+        acquire = functools.partial(locks._acquire, attempts=1, seconds=0)
+        with observe(), patch.object(locks, "_acquire", acquire):
+            for func, *args in writers:
+                with self.assertRaises(locks.LockBusy):
+                    func(self.layout, *args)
+        activation.private_bytes(self.prefix / pre.PRUNE_PENDING, b"unknown")
+        for func, *args in writers:
+            with self.assertRaisesRegex(ValueError, "pending prune"):
+                func(self.layout, *args)
+        self.assertEqual(self.states(), before)
+
     def test_held_observation_pending_and_staging_are_never_repaired(self):
         observe = self.observation()
         for path in (self.layout.journal, self.layout.marker, self.prefix / pre.PRUNE_PENDING):
