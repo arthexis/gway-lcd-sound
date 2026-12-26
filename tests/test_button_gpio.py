@@ -5,8 +5,8 @@ import struct
 
 import pytest
 
-from lcd_engine import input_gpio as button
-from lcd_engine.interaction_host import Broker, Screen
+from scripts.gway.lcd_engine import input_gpio as button
+from scripts.gway.lcd_engine.interaction_host import Broker, Screen
 
 
 @pytest.fixture
@@ -102,3 +102,21 @@ def test_held_at_start_and_sequence_loss_cannot_invoke_action(line, tmp_path):
         assert len(b.take_shorts()) == 1
     finally:
         b.close()
+
+
+def test_idle_selector_has_no_timer_and_closed_line_is_not_a_press(line, tmp_path):
+    make, _ = line
+    b = Broker(tmp_path / "broker.sock", {})
+    b.gpio = make()
+    b.selector = selectors.DefaultSelector()
+    b.selector.register(b.gpio, selectors.EVENT_READ, "gpio")
+    try:
+        assert b.selector.select(0) == []
+        b.gpio.drain(b.edges, b.overflow)
+        assert b.edges.empty()
+        assert b.state.deadline is None
+        fd = b.gpio.fileno()
+    finally:
+        b.close()
+    with pytest.raises(OSError):
+        os.fstat(fd)
