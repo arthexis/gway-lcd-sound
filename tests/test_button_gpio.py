@@ -48,8 +48,8 @@ def line(tmp_path, monkeypatch):
             os.close(fd)
 
 
-def event(seq, falling, stamp):
-    return struct.pack("=QIIII24x", stamp, 2 if falling else 1, 17, seq, seq)
+def event(seq, falling, stamp, pin=17):
+    return struct.pack("=QIIII24x", stamp, 2 if falling else 1, pin, seq, seq)
 
 
 def test_first_edges_before_selector_wait_are_not_lost(line, tmp_path):
@@ -121,3 +121,44 @@ def test_idle_selector_has_no_timer_and_closed_line_is_not_a_press(line, tmp_pat
         b.close()
     with pytest.raises(OSError):
         os.fstat(fd)
+
+
+@pytest.mark.parametrize("failure", ["invalid", "io"])
+def test_gpio_failure_keeps_broker_and_modal_alive(line, tmp_path, caplog, failure):
+    make, writer = line
+    b = Broker(tmp_path / "broker.sock", {}, clock=lambda: 10.)
+    b.selector = selectors.DefaultSelector()
+    gpio = b.gpio = make()
+    b.selector.register(gpio, selectors.EVENT_READ, "gpio")
+    token = b.state.acquire(0.)
+    b.state.press(9., None)
+    # A valid release followed by a malformed record must not reach the owner.
+    stamp = gpio.started + 1
+    os.write(writer, event(1, False, stamp) + event(2, True, stamp, pin=18))
+    if failure == "io":
+        def fail(*args):
+            raise OSError(5, "input/output error")
+        gpio.drain = fail
+    select = b.selector.select
+    calls = []
+
+    def bounded(timeout):
+        calls.append(timeout)
+        if len(calls) == 2:
+            b.stop.set()
+            assert gpio.fd == -1 and not b.selector.get_map()
+            assert b.state.owns(token) and not b.state.held
+            assert b.edges.empty() and b.last_gesture is None
+            assert timeout == 299.  # Only the existing modal idle timer remains.
+            status = b._request(None, {"version": 1, "op": "status"}, 10.)
+            assert status["modal"] and not status["gpio"]
+        return select(0)
+
+    b.selector.select = bounded
+    try:
+        b._run()
+        assert len(calls) == 2
+        assert caplog.text.count("lcd-gpio-input-disabled") == 1
+        assert "OSError" in caplog.text
+    finally:
+        b.close()
