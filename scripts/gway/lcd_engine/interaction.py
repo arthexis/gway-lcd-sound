@@ -44,6 +44,12 @@ class Interaction:
         self._cancel_base = False
         self._feedback: deque[str] = deque(maxlen=3)
 
+    def discard_press(self) -> None:
+        """Forget an incomplete gesture without dispatch or lease renewal."""
+        self._pressed_at = self._screen = self._owner = None
+        self._consumed = self._long_armed = self._cancel_base = False
+        self._feedback.clear()
+
     def take_feedback(self) -> tuple[str, ...]:
         """Drain threshold cues; host dispatches the same earcon asynchronously."""
         feedback = tuple(self._feedback)
