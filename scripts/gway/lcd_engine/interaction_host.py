@@ -24,6 +24,7 @@ import time
 from secrets import token_urlsafe
 
 from .interaction import Interaction
+from .input_gpio import EdgeGPIO, InputLifecycle
 from .agentops import START, STOP
 
 VERSION = 1
@@ -140,41 +141,8 @@ class Invocation:
     expires: float
 
 
-class EdgeGPIO:
-    """lgpio stable-edge callbacks, not sampled GPIO reads."""
-    def __init__(self, chip, pin, callback):
-        import lgpio
-        self.api = lgpio
-        self.pin = pin
-        self.handle = lgpio.gpiochip_open(chip)
-        self.callback = None
-        try:
-            lgpio.gpio_claim_alert(self.handle, pin, lgpio.BOTH_EDGES, lgpio.SET_PULL_UP)
-            lgpio.gpio_set_debounce_micros(self.handle, pin, 50000)
-            self.armed = lgpio.gpio_read(self.handle, pin) == 1
-
-            def edge(_chip, _pin, level, _tick):
-                if level not in (0, 1):
-                    return
-                if not self.armed:
-                    if level == 1:
-                        self.armed = True
-                    return
-                callback(level == 0)
-
-            self.callback = lgpio.callback(self.handle, pin, lgpio.BOTH_EDGES, edge)
-        except Exception:
-            self.close()
-            raise
-
-    def close(self):
-        if self.callback is not None:
-            self.callback.cancel()
-        self.api.gpiochip_close(self.handle)
-
-
 class Broker:
-    def __init__(self, path, registry, *, sound=None, clock=time.monotonic):
+    def __init__(self, path, registry, *, sound=None, clock=time.monotonic, input_factory=None, input_health_probe=None):
         self.path = Path(path)
         self.registry = registry
         self.sound = sound
@@ -205,10 +173,16 @@ class Broker:
         self.listener = None
         self.wake_in = self.wake_out = None
         self.lock_fd = None
-        self.gpio = None
+        self.input = InputLifecycle(input_factory or EdgeGPIO, clock=clock,
+                                    health_probe=input_health_probe)
         self.thread = self.audio_thread = None
         self.bound = False
         self.ignore_until_release = False
+
+    @property
+    def gpio(self):
+        """Compatibility view of the currently owned input adapter."""
+        return self.input.adapter
 
     def start(self, *, gpio_chip=None, gpio_pin=17):
         try:
@@ -242,8 +216,7 @@ class Broker:
             self.listener.listen(MAX_CLIENTS)
             self.listener.setblocking(False)
             self.selector.register(self.listener, selectors.EVENT_READ, "accept")
-            if gpio_chip is not None:
-                self.gpio = EdgeGPIO(gpio_chip, gpio_pin, self.edge)
+            self.input.start(gpio_chip, gpio_pin, self.edge)
             self.audio_thread = threading.Thread(target=self._audio, daemon=True)
             self.audio_thread.start()
             self.thread = threading.Thread(target=self._run, daemon=True)
@@ -256,12 +229,7 @@ class Broker:
         self.stop.set()
         self._wake()
         self.redraw.set()
-        if self.gpio:
-            try:
-                self.gpio.close()
-            except Exception:
-                pass
-            self.gpio = None
+        self.input.close()
         if self.thread:
             self.thread.join(timeout=2)
         if self.audio_thread:
@@ -565,7 +533,8 @@ class Broker:
         if op not in allowed or set(doc) - allowed[op] - {"version", "op"}:
             raise ValueError("invalid operation fields")
         if op == "status":
-            return {"gpio": self.gpio is not None, "modal": self.state.modal is not None,
+            return {"gpio": self.gpio is not None, "input_health": self.input.health(),
+                    "modal": self.state.modal is not None,
                     "queued": len(self.messages), "registered": sorted(self.handlers),
                     "last_gesture": self.last_gesture,
                     "last_feedback": self.last_feedback, "press_count": self.press_count,
