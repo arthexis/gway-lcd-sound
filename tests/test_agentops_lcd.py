@@ -290,3 +290,37 @@ def test_old_le_is_never_shown_as_wle():
     assert frame(doc, 2, now=NOW).line1 == "5H0% WLEN/A"
     doc["budget_pacing"]["five_hour"]["working_linear_expected_used_percent"] = 1.90
     assert frame(doc, 2, now=NOW).line1 == "5H0% WLE2%"
+
+
+def test_console_rotates_eight_active_identities_across_refresh_without_polling_each_frame():
+    # Drive the same payload() -> frame() path used by the LCD base screen.
+    clock, commands = [0.0], []
+    status = data(8, False)
+    status["admission"].update(capacity=8, reservations=[
+        {"issue": f"owner/job{n}#{n}", "at": NOW.isoformat(),
+         "progress": {"phase": "executing", "freshness": "fresh"}}
+        for n in range(1, 9)])
+    status["admission"]["retained_resume_reservations"] = [{"issue": "owner/old#9"}]
+
+    def read(args, **kwargs):
+        commands.append(args)
+        return SimpleNamespace(stdout=json.dumps({"status": "ok", "data": status}))
+
+    console = AgentConsole(Path("/fixture/agent"), clock=lambda: clock[0], run=read)
+    console._refresh()
+    console.next_refresh = 60
+    frames = []
+    for index in range(19):
+        if index == 10:
+            clock[0] = 60
+            console._refresh()
+            console.next_refresh = 120
+        frames.append(console.payload())
+    assert [x.line2 for x in frames[3::2]] == [f"job{n}#{n}" for n in range(1, 9)]
+    assert [x.line2 for x in frames[4::2]] == ["Agent executing"] * 8
+    assert all(len(x.line1) <= 16 and len(x.line2) <= 16 for x in frames)
+    assert console.payload().line2 == frames[0].line2 == "Admission busy"
+    assert commands == [["/fixture/agent", "status", "--json"]] * 2
+    status["admission"].update(active_count=0, reservations=[], available=True)
+    console._refresh()
+    assert console.payload().line2 == "8 slots free"
