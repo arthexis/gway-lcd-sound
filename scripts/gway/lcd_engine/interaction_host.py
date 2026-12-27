@@ -9,6 +9,8 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass
 import fcntl
 import json
+import logging
+from contextlib import suppress
 import os
 from pathlib import Path
 import queue
@@ -483,6 +485,24 @@ class Broker:
             except OSError:
                 pass
 
+    def _disable_gpio(self, error):
+        """Retire the failed line once, preserving IPC and modal ownership."""
+        gpio, self.gpio = self.gpio, None
+        with suppress(KeyError, ValueError, OSError):
+            self.selector.unregister(gpio)
+        with suppress(OSError):
+            gpio.close()
+        # drain() may already have queued part of a malformed batch.
+        self.overflow.clear()
+        with suppress(queue.Empty):
+            while True:
+                self.edges.get_nowait()
+        self.state.discard_press()
+        self.redraw.set()
+        logging.getLogger(__name__).error(
+            "lcd-gpio-input-disabled pin=%s error=%s errno=%s detail=%s",
+            gpio.pin, type(error).__name__, error.errno, error)
+
     def _drain_edges(self):
         if self.overflow.is_set():
             self.overflow.clear()
@@ -659,6 +679,8 @@ class Broker:
                     if any(key.data == "gpio" for key, _ in ready):
                         try:
                             self.gpio.drain(self.edges, self.overflow)
+                        except OSError as error:
+                            self._disable_gpio(error)
                         except queue.Full:
                             self.overflow.set()
                     self._drain_edges()
