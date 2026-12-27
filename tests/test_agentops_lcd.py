@@ -323,4 +323,6 @@ def test_console_rotates_eight_active_identities_across_refresh_without_polling_
     assert commands == [["/fixture/agent", "status", "--json"]] * 2
     status["admission"].update(active_count=0, reservations=[], available=True)
     console._refresh()
-    assert console.payload().line2 == "8 slots free"
+    idle = [console.payload().line2 for _ in range(3)]
+    assert "8 slots free" in idle and "Hold for voice" in idle
+    assert not any("job" in row or "old#" in row for row in idle)
