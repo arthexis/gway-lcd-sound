@@ -22,6 +22,7 @@ class Decision:
 class Modal:
     token: str
     idle_until: float
+    acquired_at: float
 
 
 class Interaction:
@@ -69,7 +70,7 @@ class Interaction:
         if self.modal:
             raise ValueError("modal already active")
         token = token_urlsafe(24)
-        self.modal = Modal(token, now + self.idle_seconds)
+        self.modal = Modal(token, now + self.idle_seconds, now)
         return token
 
     def owns(self, token: str) -> bool:
