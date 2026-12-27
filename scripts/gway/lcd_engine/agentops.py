@@ -89,17 +89,17 @@ def frame(data, index=0, *, now=None, feedback=None):
     def expected_percent(key, window):
         row = pacing.get(key) if isinstance(pacing, dict) else None
         if not isinstance(row, dict) or budget_percent(window, now) == "?":
-            return "?"
-        used, expected = row.get("actual_used_percent"), row.get("linear_expected_used_percent")
+            return "N/A"
+        used, expected = row.get("actual_used_percent"), row.get("working_linear_expected_used_percent")
         if (type(used) in (int, float) and type(expected) in (int, float)
                 and 0 <= used <= 100 and 0 <= expected <= 100
                 and abs(used - (100 - window["remaining_percent"])) <= .02):
-            return f"{int(expected)}%"
-        return "?"
+            return f"{int(expected + 0.5)}%"
+        return "N/A"
     weekly_percent = budget_percent(weekly, now)
-    weekly_le = expected_percent("weekly", weekly)
+    weekly_wle = expected_percent("weekly", weekly)
     if short_na:
-        quota_row = f"5HNA W{weekly_percent} LE{weekly_le}"
+        quota_row = f"5HNA W{weekly_percent} WLE{weekly_wle}"
         if len(quota_row) > 16:
             # All LCD quota numbers are percentages; omit redundant symbols
             # at the extreme bounds rather than truncate a numeric value.
@@ -107,9 +107,9 @@ def frame(data, index=0, *, now=None, feedback=None):
         rows.append(quota_row)
     else:
         short_percent = budget_percent(short, now)
-        short_le = expected_percent("five_hour", short)
-        rows.append((f"5H{short_percent} LE{short_le}",
-                     f"W{weekly_percent} LE{weekly_le}"))
+        short_wle = expected_percent("five_hour", short)
+        rows.append((f"5H{short_percent} WLE{short_wle}",
+                     f"W{weekly_percent} WLE{weekly_wle}"))
     reservations = admission.get("reservations")
     if isinstance(reservations, list):
         seen = set()
