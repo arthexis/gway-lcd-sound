@@ -186,6 +186,7 @@ class Broker:
         self.edges = queue.Queue(maxsize=32)
         self.overflow = threading.Event()
         self.cues = queue.Queue(maxsize=3)
+        self.confirmed_since = None
         self.confirmed = None
         self.messages = OrderedDict()
         self.sequence = 0
@@ -313,6 +314,9 @@ class Broker:
         with self.lock:
             if self.confirmed and self.confirmed.key != screen.key:
                 self.pending = None
+            # Repainting the same logical frame does not change its binding.
+            if self.confirmed is None or self.confirmed.key != screen.key:
+                self.confirmed_since = self.clock()
             self.confirmed = screen
 
     def frozen(self):
@@ -526,6 +530,15 @@ class Broker:
                 if not pressed:
                     self.ignore_until_release = False
                 continue
+            # The renderer or IPC can win the lock after an edge was queued.
+            # Never bind that press to a later frame or a replacement owner.
+            # Releases still need to unwind held or consumed gestures.
+            if pressed:
+                if self.state.modal:
+                    if at < self.state.modal.acquired_at:
+                        continue
+                elif self.confirmed and at < self.confirmed_since:
+                    continue
             key = self.confirmed.key if self.confirmed else None
             decision = (self.state.press(at, key, cancel_base=bool(
                 self.confirmed and self.confirmed.kind == "voice" and
