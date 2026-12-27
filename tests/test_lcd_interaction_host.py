@@ -272,3 +272,47 @@ def test_agentops_base_and_voice_stop_gestures(host):
     move(broker, clock, observer, 15., True)
     move(broker, clock, observer, 16., False)
     assert broker.take_base_actions() == (STOP,)
+
+
+@pytest.mark.parametrize("original", [None, Screen("old", ("old", ""), "normal")])
+@pytest.mark.parametrize("duration", [.2, 1.])
+def test_queued_press_cannot_target_later_frame(tmp_path, original, duration):
+    clock = Clock()
+    broker = Broker(tmp_path / "broker.sock", {}, clock=clock)
+    if original:
+        broker.confirm(original)
+    broker.edge(True)
+    # Renderer gets the lock before the broker drains the GPIO wake.
+    current = Screen("new", ("new", ""), "normal", pages=(("details", ""),))
+    clock.now = .1
+    broker.invalidate(current.key)
+    broker.confirm(current)
+    clock.now = duration
+    broker.edge(False)
+    broker._drain_edges()
+    assert not broker.take_shorts()
+    assert broker.modal_screen() is None
+    assert not broker.state.held
+
+    clock.now = 2.
+    broker.edge(True)
+    clock.now = 2.1
+    broker.confirm(current)  # Same-frame repaint while the press is queued.
+    clock.now = 2.2
+    broker.edge(False)
+    broker._drain_edges()
+    assert broker.take_shorts() == (current,)
+
+
+def test_queued_press_cannot_transfer_to_replacement_modal(tmp_path):
+    broker = Broker(tmp_path / "broker.sock", {}, clock=Clock())
+    first = broker.state.acquire(0)
+    broker.edge(True)
+    broker.state.close(first)
+    broker.clock.now = .1
+    second = broker.state.acquire(.1)
+    broker.modal_pages = (("first", ""), ("second", ""))
+    broker.edge(False)
+    broker._drain_edges()
+    assert broker.state.owns(second)
+    assert broker.modal_page == 0

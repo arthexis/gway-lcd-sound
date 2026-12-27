@@ -7,9 +7,14 @@ modal sessions. Applications never open GPIO, I²C or the LCD directly.
 ## Operator setup
 
 BCM17 (physical pin 11) is a normally open switch to ground (e.g. physical
-pin 9). Do not connect to 5 V. The lgpio adapter claims both edges with an
-internal pull-up and 50 ms stable-edge debounce; no Dallas 1-Wire or
-periodic GPIO reads are required. The initial level is read once; a button
+pin 9). Do not connect to 5 V. The Linux GPIO v2 adapter requests both edges,
+an internal pull-up and 50 ms kernel debounce on a single input line.
+The broker registers the line descriptor with its existing selector.
+Queued edges remain readable even before the first wait. This avoids the
+lgpio alert thread startup race and notification FIFO. The kernel and
+driver must support the v2 line request and debounce. Unsupported requests
+disable interaction and log lcd-interaction-unavailable. No periodic reads
+or output claims are used. The initial level is read once; a button
 held at startup is ignored until released.
 
 Enable only on a node with the physical switch and available GPIO access.
@@ -40,6 +45,11 @@ gway-lcd-sound lcd interactive status
 The status response includes gpio, modal, queued, registered, screen_kind,
 last_gesture, last_feedback and press_count. These are local observations,
 not remote events or authentication evidence. The default is disabled.
+A true gpio flag means a line is claimed. It cannot establish that a
+physical press has reached the broker. Check press_count across a known
+press on a confirmed normal frame during an approved field test. The
+counter resets when the renderer restarts. A gap in kernel event sequence
+numbers discards the ambiguous batch and requires a fresh release.
 
 ## Gestures
 

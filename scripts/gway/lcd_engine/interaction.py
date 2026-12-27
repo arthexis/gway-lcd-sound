@@ -22,6 +22,7 @@ class Decision:
 class Modal:
     token: str
     idle_until: float
+    acquired_at: float
 
 
 class Interaction:
@@ -42,6 +43,12 @@ class Interaction:
         self._long_armed = False
         self._cancel_base = False
         self._feedback: deque[str] = deque(maxlen=3)
+
+    def discard_press(self) -> None:
+        """Forget an incomplete gesture without dispatch or lease renewal."""
+        self._pressed_at = self._screen = self._owner = None
+        self._consumed = self._long_armed = self._cancel_base = False
+        self._feedback.clear()
 
     def take_feedback(self) -> tuple[str, ...]:
         """Drain threshold cues; host dispatches the same earcon asynchronously."""
@@ -69,7 +76,7 @@ class Interaction:
         if self.modal:
             raise ValueError("modal already active")
         token = token_urlsafe(24)
-        self.modal = Modal(token, now + self.idle_seconds)
+        self.modal = Modal(token, now + self.idle_seconds, now)
         return token
 
     def owns(self, token: str) -> bool:

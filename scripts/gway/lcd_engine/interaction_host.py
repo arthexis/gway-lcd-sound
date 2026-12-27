@@ -9,6 +9,8 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass
 import fcntl
 import json
+import logging
+from contextlib import suppress
 import os
 from pathlib import Path
 import queue
@@ -23,6 +25,7 @@ import threading
 import time
 from secrets import token_urlsafe
 
+from .input_gpio import EdgeGPIO
 from .interaction import Interaction
 from .agentops import START, STOP
 
@@ -140,39 +143,6 @@ class Invocation:
     expires: float
 
 
-class EdgeGPIO:
-    """lgpio stable-edge callbacks, not sampled GPIO reads."""
-    def __init__(self, chip, pin, callback):
-        import lgpio
-        self.api = lgpio
-        self.pin = pin
-        self.handle = lgpio.gpiochip_open(chip)
-        self.callback = None
-        try:
-            lgpio.gpio_claim_alert(self.handle, pin, lgpio.BOTH_EDGES, lgpio.SET_PULL_UP)
-            lgpio.gpio_set_debounce_micros(self.handle, pin, 50000)
-            self.armed = lgpio.gpio_read(self.handle, pin) == 1
-
-            def edge(_chip, _pin, level, _tick):
-                if level not in (0, 1):
-                    return
-                if not self.armed:
-                    if level == 1:
-                        self.armed = True
-                    return
-                callback(level == 0)
-
-            self.callback = lgpio.callback(self.handle, pin, lgpio.BOTH_EDGES, edge)
-        except Exception:
-            self.close()
-            raise
-
-    def close(self):
-        if self.callback is not None:
-            self.callback.cancel()
-        self.api.gpiochip_close(self.handle)
-
-
 class Broker:
     def __init__(self, path, registry, *, sound=None, clock=time.monotonic):
         self.path = Path(path)
@@ -186,6 +156,7 @@ class Broker:
         self.edges = queue.Queue(maxsize=32)
         self.overflow = threading.Event()
         self.cues = queue.Queue(maxsize=3)
+        self.confirmed_since = None
         self.confirmed = None
         self.messages = OrderedDict()
         self.sequence = 0
@@ -243,7 +214,8 @@ class Broker:
             self.listener.setblocking(False)
             self.selector.register(self.listener, selectors.EVENT_READ, "accept")
             if gpio_chip is not None:
-                self.gpio = EdgeGPIO(gpio_chip, gpio_pin, self.edge)
+                self.gpio = EdgeGPIO(gpio_chip, gpio_pin)
+                self.selector.register(self.gpio, selectors.EVENT_READ, "gpio")
             self.audio_thread = threading.Thread(target=self._audio, daemon=True)
             self.audio_thread.start()
             self.thread = threading.Thread(target=self._run, daemon=True)
@@ -256,14 +228,14 @@ class Broker:
         self.stop.set()
         self._wake()
         self.redraw.set()
+        if self.thread:
+            self.thread.join(timeout=2)
         if self.gpio:
             try:
                 self.gpio.close()
             except Exception:
                 pass
             self.gpio = None
-        if self.thread:
-            self.thread.join(timeout=2)
         if self.audio_thread:
             try:
                 self.cues.put_nowait(None)
@@ -313,6 +285,9 @@ class Broker:
         with self.lock:
             if self.confirmed and self.confirmed.key != screen.key:
                 self.pending = None
+            # Repainting the same logical frame does not change its binding.
+            if self.confirmed is None or self.confirmed.key != screen.key:
+                self.confirmed_since = self.clock()
             self.confirmed = screen
 
     def frozen(self):
@@ -510,6 +485,24 @@ class Broker:
             except OSError:
                 pass
 
+    def _disable_gpio(self, error):
+        """Retire the failed line once, preserving IPC and modal ownership."""
+        gpio, self.gpio = self.gpio, None
+        with suppress(KeyError, ValueError, OSError):
+            self.selector.unregister(gpio)
+        with suppress(OSError):
+            gpio.close()
+        # drain() may already have queued part of a malformed batch.
+        self.overflow.clear()
+        with suppress(queue.Empty):
+            while True:
+                self.edges.get_nowait()
+        self.state.discard_press()
+        self.redraw.set()
+        logging.getLogger(__name__).error(
+            "lcd-gpio-input-disabled pin=%s error=%s errno=%s detail=%s",
+            gpio.pin, type(error).__name__, error.errno, error)
+
     def _drain_edges(self):
         if self.overflow.is_set():
             self.overflow.clear()
@@ -526,6 +519,15 @@ class Broker:
                 if not pressed:
                     self.ignore_until_release = False
                 continue
+            # The renderer or IPC can win the lock after an edge was queued.
+            # Never bind that press to a later frame or a replacement owner.
+            # Releases still need to unwind held or consumed gestures.
+            if pressed:
+                if self.state.modal:
+                    if at < self.state.modal.acquired_at:
+                        continue
+                elif self.confirmed and at < self.confirmed_since:
+                    continue
             key = self.confirmed.key if self.confirmed else None
             decision = (self.state.press(at, key, cancel_base=bool(
                 self.confirmed and self.confirmed.kind == "voice" and
@@ -672,6 +674,15 @@ class Broker:
                 timeout = None if deadline is None else max(0, deadline - now)
                 ready = self.selector.select(timeout)
                 with self.lock:
+                    # A queued release must precede the hold deadline, even
+                    # when IPC and both edges arrive in the same selector turn.
+                    if any(key.data == "gpio" for key, _ in ready):
+                        try:
+                            self.gpio.drain(self.edges, self.overflow)
+                        except OSError as error:
+                            self._disable_gpio(error)
+                        except queue.Full:
+                            self.overflow.set()
                     self._drain_edges()
                     now = self.clock()
                     self._decision(self.state.advance(now), now)
