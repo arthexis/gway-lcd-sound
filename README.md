@@ -619,3 +619,13 @@ runner and backup checks. Remote reads its existing ledger without waiting for
 locks, starting a deep status probe or renewing a frozen maintenance view.
 No new timer or service is needed. The producer and renderer must share the
 executor UID. If the producer is unavailable, previous evidence expires normally.
+
+### Working-hours quota display
+
+The normal AgentOps budget page shows remaining quota and WLE, the expected
+used percentage during configured working hours. For example
+`5HNA W75% WLE2%` means weekly remaining 75%, WLE 2% and no five-hour
+window. WLE rounds to the nearest whole percent. Percent signs may be
+omitted to fit 16 columns. WLEN/A means the working estimate is unavailable,
+including older AgentOps responses that supply only LE. The schedule lives
+in AgentOps. The LCD performs no new polling or schedule calculations.
