@@ -599,21 +599,30 @@ Existing playback and capture files in legacy directories are not moved.
 
 ### Remote execution capacity
 
-The normal rotation includes an independent 16×2 Remote frame, even without
-the AgentOps console. For example, `REMOTE 6/8` over `1DEF 1STD 1EXT` means
-three admitted executions using six weighted slots (1, 2 and 3). The profile
-counts include queued reservations after auto selection. Compact suffixes
-show the queued subset (R), slots retained for cleanup (C), and slots with
-unconfirmed activity (?). For example `REMOTE 8/8R1C2?1` over
-`0DEF 1STD 1EXT` includes five profiled slots plus three retained slots.
-Terminal release appears on the next observed frame. AgentOps workers and
-their budgets remain on their own screens.
+One normal 16×2 frame combines Remote weighted occupancy and the independent
+AgentOps worker occupancy, followed by the working-hours quota. For example:
+
+```text
+REM 0/8 AOP 0/8
+5HNA W75% WLE2%
+```
+
+The two counts are occupied/total, not a shared pool or a grant of admission.
+Remote's count includes queued, retained cleanup and uncertain units already
+charged by its publisher. AgentOps reports its own worker count until the
+shared capacity authority (GWay Remote #1255) is implemented. No legacy
+profile breakdown or separate hold-for-voice page rotates normally. Holding
+the combined page retains the existing voice gesture; short press opens
+cached AgentOps details, and transient voice feedback may replace the quota
+line when an operator initiates a voice action. Neither action changes the
+underlying admission policy.
 
 Selection reads the same user's private volatile
 `/run/user/<uid>/gway-remote-capacity.json` from Remote #1249 only during
 normal rotation. The renderer never starts a probe or writes a capacity cache.
-Missing or inconsistent data shows `REMOTE unknown`. At 60 seconds the frame
-shows `REMOTE stale` and drops the counts. The existing 30-second system-info
+Missing, inconsistent, or 60-second-old data shows `REM ?` and never
+invents availability. The independent AgentOps count and budget remain
+visible when their own input is fresh. The existing 30-second system-info
 timer calls the installed Remote #1249 producer in-process after the priority,
 runner and backup checks. Remote reads its existing ledger without waiting for
 locks, starting a deep status probe or renewing a frozen maintenance view.
@@ -622,8 +631,8 @@ executor UID. If the producer is unavailable, previous evidence expires normally
 
 ### Working-hours quota display
 
-The normal AgentOps budget page shows remaining quota and WLE, the expected
-used percentage during configured working hours. For example
+The combined frame's second line shows remaining quota and weekly WLE, the
+expected used percentage during configured working hours. For example
 `5HNA W75% WLE2%` means weekly remaining 75%, WLE 2% and no five-hour
 window. WLE rounds to the nearest whole percent. Percent signs may be
 omitted to fit 16 columns. WLEN/A means the working estimate is unavailable,
