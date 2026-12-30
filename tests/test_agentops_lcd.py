@@ -8,7 +8,7 @@ import sys
 import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/gway"))
-from lcd_engine.agentops import AgentConsole, frame, START, STOP
+from lcd_engine.agentops import AgentConsole, frame, combined_frame, START, STOP
 from lcd_engine.model import Payload
 from lcd_lockfile_runner import Runner
 import lcd_lockfile_runner as lcd_runner
@@ -246,13 +246,17 @@ def test_fixed_voice_commands_and_existing_overlay(tmp_path):
 def test_runner_adds_one_frame_and_preserves_short_action(tmp_path):
     r = Runner(SimpleNamespace(lock_dir=[tmp_path]))
     r.agent_console = SimpleNamespace(available=lambda: True,
-                                      payload=lambda: Payload("AGENT OPS 0/3","Hold for voice","agentops"))
+                                      combined_payload=lambda slots, now: combined_frame(data(), slots, now=now),
+                                      detail_pages=lambda: (("AGENT OPS 0/3", "Hold for voice"),))
     r.load_channels(NOW)
     r.configure_order()
-    assert r.order.count("agentops") == 1
-    r.order_index = r.order.index("agentops")
+    assert "agentops" not in r.order
+    assert r.order.count("remote") == 1
+    r.order_index = r.order.index("remote")
     screen = r.interaction_screen(r.current_payload(NOW), "normal")
     assert screen.action == START and screen.dismissible and screen.kind == "normal"
+    assert screen.lines == ("REM ? AOP 0/3", "5H0% W? WLEN/A")
+    assert ("AGENT OPS 0/3", "Hold for voice") in screen.pages
 
 
 def test_native_wait_is_passive_redacted_and_deduplicated():
@@ -326,3 +330,35 @@ def test_console_rotates_eight_active_identities_across_refresh_without_polling_
     idle = [console.payload().line2 for _ in range(3)]
     assert "8 slots free" in idle and "Hold for voice" in idle
     assert not any("job" in row or "old#" in row for row in idle)
+
+
+def test_combined_frame_independent_capacity_and_weekly_budget():
+    doc = data(1)
+    doc["quota"] = {"plan": "prolite", "applicable_windows": ["weekly"]}
+    doc["budget"]["five_hour"] = {"available": False, "applicable": False}
+    doc["budget"]["weekly"] = {"available": True, "remaining_percent": 75,
+        "observed_at": NOW.isoformat(), "resets_at": (NOW+timedelta(hours=1)).isoformat()}
+    doc["budget_pacing"] = {"weekly": {"actual_used_percent": 25,
+        "working_linear_expected_used_percent": 50}}
+    view = combined_frame(doc, (2,8), now=NOW)
+    assert view.line1 == "REM 2/8 AOP 1/3"
+    assert view.line2 == "5HNA W75% WLE50%"
+    assert combined_frame(doc, None, now=NOW).line1 == "REM ? AOP 1/3"
+    assert combined_frame(None, (2,8), now=NOW).line1 == "REM 2/8 AOP ?"
+    assert combined_frame(doc, (2,8), now=NOW+timedelta(minutes=16)).line2 == "5HNA W? WLEN/A"
+    assert combined_frame(doc, (2,8), now=NOW, feedback="Voice started").line2 == "Voice started"
+
+
+def test_combined_frame_extreme_width_and_independent_unknown():
+    doc = data()
+    doc["admission"]["capacity"] = 999
+    window = {"available": True, "remaining_percent": 100,
+        "observed_at": NOW.isoformat(), "resets_at": (NOW+timedelta(hours=1)).isoformat()}
+    doc["budget"] = {"five_hour": window, "weekly": window}
+    doc["budget_pacing"] = {"weekly": {"actual_used_percent": 0,
+        "working_linear_expected_used_percent": 100}}
+    view = combined_frame(doc, (8,8), now=NOW)
+    assert len(view.line1) <= 16 and len(view.line2) <= 16
+    assert "WLE100" in view.line2 and "5H100" in view.line2
+    doc["admission"] = None
+    assert combined_frame(doc, (8,8), now=NOW).line2 == view.line2

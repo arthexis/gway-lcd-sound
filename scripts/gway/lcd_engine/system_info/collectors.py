@@ -115,7 +115,7 @@ def _remote_snapshot(path, filename, schema, now):
     return report, age
 
 
-def remote_capacity(path: Path | None = None, *, now: datetime | None = None) -> tuple[str, str]:
+def remote_capacity(path: Path | None = None, *, now: datetime | None = None) -> tuple[int, int] | None:
     """Read once when the normal rotation selects Remote. Never probe the node."""
     try:
         data, age = _remote_snapshot(path, "gway-remote-capacity.json",
@@ -123,7 +123,7 @@ def remote_capacity(path: Path | None = None, *, now: datetime | None = None) ->
         if type(data["ttl_seconds"]) is not int or data["ttl_seconds"] != 60:
             raise ValueError("unexpected lifetime")
         if age >= 60:
-            return "REMOTE stale", "Status unknown"
+            return None
         profiles = data["profiles"]
         if not isinstance(profiles, dict) or set(profiles) != {"default", "standard", "extended"}:
             raise ValueError("unresolved profile")
@@ -135,11 +135,10 @@ def remote_capacity(path: Path | None = None, *, now: datetime | None = None) ->
                 or not 1 <= capacity <= 8 or reserved > default + standard + extended
                 or used != default + 2 * standard + 3 * extended + cleanup + unknown):
             raise ValueError("inconsistent capacity")
-        # Suffixes describe queued executions, cleanup slots and uncertain slots.
-        flags = "".join(f"{tag}{n}" for tag, n in (("R", reserved), ("C", cleanup), ("?", unknown)) if n)
-        return (f"REMOTE {used}/{capacity}" + flags, f"{default}DEF {standard}STD {extended}EXT")
+        # Queued, cleanup and unknown slots are already charged in used.
+        return used, capacity
     except (OSError, ValueError, TypeError, AttributeError, KeyError, OverflowError, RecursionError):
-        return "REMOTE unknown", "No current data"
+        return None
 
 
 def deployment_summary(path: Path | None = None, *, now: datetime | None = None) -> tuple[str, str]:

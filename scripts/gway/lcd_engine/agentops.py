@@ -62,19 +62,8 @@ def native_wait_label(wait, now):
         return "Reply unknown"
 
 
-def frame(data, index=0, *, now=None, feedback=None):
-    now = now or datetime.now(timezone.utc)
-    admission = data.get("admission", {}) if isinstance(data, dict) else {}
-    if not isinstance(admission, dict):
-        admission = {}
-    count, capacity = admission.get("active_count"), admission.get("capacity")
-    if type(count) is not int or type(capacity) is not int or not 0 <= count <= capacity <= 999:
-        return Payload("AGENT OPS", feedback or "Status unknown", "agentops")
-    rows = ["Hold for voice"] if admission.get("available") is True else ["Admission busy"]
-    if count >= capacity:
-        rows.append("Capacity full")
-    else:
-        rows.append(f"{capacity-count} slots free")
+def budget_values(data, now):
+    data = data if isinstance(data, dict) else {}
     budget = data.get("budget", {})
     if not isinstance(budget, dict):
         budget = {}
@@ -98,16 +87,54 @@ def frame(data, index=0, *, now=None, feedback=None):
         return "N/A"
     weekly_percent = budget_percent(weekly, now)
     weekly_wle = expected_percent("weekly", weekly)
-    if short_na:
-        quota_row = f"5HNA W{weekly_percent} WLE{weekly_wle}"
-        if len(quota_row) > 16:
-            # All LCD quota numbers are percentages; omit redundant symbols
-            # at the extreme bounds rather than truncate a numeric value.
-            quota_row = quota_row.replace("%", "")
-        rows.append(quota_row)
+    return short_na, budget_percent(short, now), weekly_percent, weekly_wle, expected_percent("five_hour", short)
+
+
+def compact_budget(data, now):
+    short_na, short, weekly, wle, _ = budget_values(data, now)
+    line = f"5H{'NA' if short_na else short} W{weekly} WLE{wle}"
+    # On this one-line summary WLE always corresponds to the weekly window.
+    if len(line) > 16:
+        line = line.replace("%", "")
+    if len(line) > 16:
+        line = line.replace(" WLE", "WLE")
+    return line
+
+
+def combined_frame(data, remote, *, now=None, feedback=None):
+    now = now or datetime.now(timezone.utc)
+    admission = data.get("admission") if isinstance(data, dict) else None
+    agent = "?"
+    if isinstance(admission, dict):
+        count, capacity = admission.get("active_count"), admission.get("capacity")
+        if type(count) is int and type(capacity) is int and 0 <= count <= capacity <= 999:
+            agent = f"{count}/{capacity}"
+    remote_text = f"{remote[0]}/{remote[1]}" if remote is not None else "?"
+    line1 = f"REM {remote_text} AOP {agent}"
+    if len(line1) > 16:
+        line1 = f"REM{remote_text} AOP{agent}"
+    if len(line1) > 16:
+        line1 = f"R{remote_text} AOP{agent}"
+    return Payload(line1, feedback or compact_budget(data, now), "remote")
+
+
+def frame(data, index=0, *, now=None, feedback=None):
+    now = now or datetime.now(timezone.utc)
+    admission = data.get("admission", {}) if isinstance(data, dict) else {}
+    if not isinstance(admission, dict):
+        admission = {}
+    count, capacity = admission.get("active_count"), admission.get("capacity")
+    if type(count) is not int or type(capacity) is not int or not 0 <= count <= capacity <= 999:
+        return Payload("AGENT OPS", feedback or "Status unknown", "agentops")
+    rows = ["Hold for voice"] if admission.get("available") is True else ["Admission busy"]
+    if count >= capacity:
+        rows.append("Capacity full")
     else:
-        short_percent = budget_percent(short, now)
-        short_wle = expected_percent("five_hour", short)
+        rows.append(f"{capacity-count} slots free")
+    short_na, short_percent, weekly_percent, weekly_wle, short_wle = budget_values(data, now)
+    if short_na:
+        rows.append(compact_budget(data, now))
+    else:
         rows.append((f"5H{short_percent} WLE{short_wle}",
                      f"W{weekly_percent} WLE{weekly_wle}"))
     reservations = admission.get("reservations")
@@ -199,6 +226,24 @@ class AgentConsole:
             result = frame(data, self.index, feedback=message)
             self.index += 1
             return result
+
+    def combined_payload(self, remote, *, now=None):
+        self.refresh_if_due()
+        with self.lock:
+            tick = self.clock()
+            data = self.data if tick-self.updated <= 120 else None
+            message = self.feedback if tick < self.feedback_until else None
+            if self.working:
+                message = "Voice switching"
+            return combined_frame(data, remote, now=now, feedback=message)
+
+    def detail_pages(self, now=None):
+        """Build cached detail pages for optional operator interaction."""
+        with self.lock:
+            data = self.data if self.clock()-self.updated <= 120 else None
+        # At most 3 summary rows and 2 per each of 8 reservations.
+        pages = (frame(data, index, now=now) for index in range(19))
+        return tuple(dict.fromkeys((page.line1, page.line2) for page in pages))
 
     def request(self, action, lock_dirs):
         """One worker; explicit stop can follow an in-flight start."""

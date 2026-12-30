@@ -38,7 +38,7 @@ from lcd_engine.notifications import (
 from sound_engine.fault_journal import fault, runtime_directory, write_runtime_text
 from lcd_engine.undervoltage import Incident, read_active, display_time
 from lcd_engine.voice import read_voice
-from lcd_engine.agentops import AgentConsole, START as VOICE_START, STOP as VOICE_STOP
+from lcd_engine.agentops import AgentConsole, combined_frame, START as VOICE_START, STOP as VOICE_STOP
 from lcd_engine.lockfiles import (
     CHANNEL_FILES, KNOWN_CHANNELS, EVENT_PREFIX, EVENT_GLOB, RUNNER_LOCK,
     CHANNEL_ORDER_FILE, ROTATION_SCRIPT_FILE, TIMINGS_FILE,
@@ -345,8 +345,6 @@ class Runner:
         else:
             script_payloads = load_rotation_script([runtime, *self.lock_dirs], now=now,
                                                    skip_generated_dirs=DEFAULT_LOCK_DIRS)
-        if script_payloads and self.agent_console.available():
-            script_payloads.append(Payload("AGENT OPS", "Status unknown", "agentops"))
         if script_payloads:
             script_payloads.append(Payload("REMOTE unknown", "No current data", "remote"))
         states["script"] = ChannelState(
@@ -356,8 +354,6 @@ class Runner:
         self.channels = states
 
     def channel_available(self, label: str) -> bool:
-        if label == "agentops":
-            return self.agent_console.available()
         if label in {"low", "stats", "clock"}:
             return True
         return bool(self.channels.get(label) and self.channels[label].payloads)
@@ -370,8 +366,6 @@ class Runner:
         if configured:
             order = tuple(label for label in configured if self.channel_available(label))
             self.order = order or ("clock",)
-            if self.agent_console.available() and "script" not in self.order:
-                self.order = (*self.order, "agentops")
             if "script" not in self.order:
                 self.order = (*self.order, "remote")
             self.order_index %= len(self.order)
@@ -388,8 +382,6 @@ class Runner:
             normal = (*normal[:-1], "github", normal[-1])
         if self.channel_available("usb"):
             normal = (*normal[:-1], "usb", normal[-1])
-        if self.agent_console.available() and "script" not in normal:
-            normal = (*normal, "agentops")
         if "script" not in normal:
             normal = (*normal, "remote")
         if self.channel_available("summary"):
@@ -406,9 +398,10 @@ class Runner:
         state = self.channels.get(label)
         payload = state.next() if state else None
         if label == "remote" or (payload and payload.label == "remote"):
-            return Payload(*remote_capacity(now=now), label="remote")
-        if label == "agentops" or (payload and payload.label == "agentops"):
-            return self.agent_console.payload()
+            slots = remote_capacity(now=now)
+            if self.agent_console.available():
+                return self.agent_console.combined_payload(slots, now=now)
+            return combined_frame(None, slots, now=now)
         if payload and payload.has_text:
             return payload
         if label in {"low", "uptime"}:
@@ -632,9 +625,9 @@ class Runner:
         if source in ("warning", "voice"):
             return Screen(source, lines, source, False)
         if source == "normal":
-            if payload.label == "agentops":
-                return Screen("normal:agentops", lines, "normal",
-                              action=VOICE_START if self.agent_console.available() else None)
+            if payload.label == "remote" and self.agent_console.available():
+                return Screen("normal:remote", lines, "normal", action=VOICE_START,
+                              pages=(lines, *self.agent_console.detail_pages()))
             # Built-in read-only pages. No additional child processes.
             pages = ()
             if payload.label == "clock":

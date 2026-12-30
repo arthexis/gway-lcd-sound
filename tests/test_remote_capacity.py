@@ -9,7 +9,7 @@ import pytest
 from lcd_engine.system_info.collectors import remote_capacity
 
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
-UNKNOWN = ("REMOTE unknown", "No current data")
+UNKNOWN = None
 
 
 def snapshot(path, **changes):
@@ -24,16 +24,15 @@ def snapshot(path, **changes):
 
 
 @pytest.mark.parametrize("counts,used,reserved,cleanup,unknown,expected", [
-    ((0, 0, 0), 0, 0, 0, 0, ("REMOTE 0/8", "0DEF 0STD 0EXT")),
-    ((1, 1, 1), 6, 0, 0, 0, ("REMOTE 6/8", "1DEF 1STD 1EXT")),
-    ((8, 0, 0), 8, 8, 0, 0, ("REMOTE 8/8R8", "8DEF 0STD 0EXT")),
-    ((0, 1, 1), 8, 1, 2, 1, ("REMOTE 8/8R1C2?1", "0DEF 1STD 1EXT")),
+    ((0, 0, 0), 0, 0, 0, 0, (0, 8)),
+    ((1, 1, 1), 6, 0, 0, 0, (6, 8)),
+    ((8, 0, 0), 8, 8, 0, 0, (8, 8)),
+    ((0, 1, 1), 8, 1, 2, 1, (8, 8)),
 ])
 def test_frames(tmp_path, counts, used, reserved, cleanup, unknown, expected):
     path = snapshot(tmp_path / "view", profiles=dict(zip(("default", "standard", "extended"), counts)),
                     used=used, reserved=reserved, cleanup_slots=cleanup, unknown_slots=unknown)
     assert remote_capacity(path, now=NOW) == expected
-    assert all(len(line) <= 16 for line in expected)
 
 
 @pytest.mark.parametrize("changes", [
@@ -49,8 +48,8 @@ def test_expiry_missing_and_unsafe(tmp_path):
     path = tmp_path / "view"
     assert remote_capacity(path, now=NOW) == UNKNOWN
     snapshot(path, capacity=4)
-    assert remote_capacity(path, now=NOW + timedelta(seconds=59))[0] == "REMOTE 0/4"
-    assert remote_capacity(path, now=NOW + timedelta(seconds=60)) == ("REMOTE stale", "Status unknown")
+    assert remote_capacity(path, now=NOW + timedelta(seconds=59)) == (0, 4)
+    assert remote_capacity(path, now=NOW + timedelta(seconds=60)) == UNKNOWN
     path.chmod(0o644)
     assert remote_capacity(path, now=NOW) == UNKNOWN
 
@@ -72,4 +71,28 @@ def test_lazy_normal_rotation(lcd_module, tmp_path, monkeypatch, script):
     else:
         runner.order_index = runner.order.index("remote")
     assert runner.current_payload(NOW).label == "remote"
+    assert calls == [dict(now=NOW)]
+
+@pytest.mark.parametrize("script", [True, False])
+def test_combined_page_only_once_with_agentops(lcd_module, tmp_path, monkeypatch, script):
+    m = lcd_module
+    runner = m.Runner(SimpleNamespace(lock_dir=[tmp_path]))
+    monkeypatch.setattr(runner.agent_console, "available", lambda: True)
+    calls = []
+    monkeypatch.setattr(m, "load_rotation_script", lambda *a, **k: [m.Payload("A", "B", "host")] if script else [])
+    monkeypatch.setattr(m, "remote_capacity", lambda **kw: calls.append(kw) or (0,8))
+    monkeypatch.setattr(runner.agent_console, "combined_payload",
+                        lambda slots, now: m.Payload("REM 0/8 AOP 0/8", "5HNA W75% WLE2%", "remote"))
+    runner.load_channels(NOW)
+    runner.configure_order()
+    assert "agentops" not in runner.order and not calls
+    if script:
+        assert [p.label for p in runner.channels["script"].payloads] == ["host", "remote"]
+        runner.order_index = runner.order.index("script")
+        assert runner.current_payload(NOW).label == "host"
+    else:
+        assert runner.order.count("remote") == 1
+        runner.order_index = runner.order.index("remote")
+    payload = runner.current_payload(NOW)
+    assert (payload.line1, payload.line2) == ("REM 0/8 AOP 0/8", "5HNA W75% WLE2%")
     assert calls == [dict(now=NOW)]
