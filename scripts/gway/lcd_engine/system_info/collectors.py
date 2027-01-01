@@ -362,8 +362,8 @@ def rfid_state() -> str:
     return "rf-none"
 
 
-def fault_summary(path: Path = Path("/run/gway-fault-retention/summary.json"), *, now=None) -> tuple[str, str]:
-    """Consume only the recorder's public aggregate, not its private DB/journal."""
+def read_fault_summary(path: Path = Path("/run/gway-fault-retention/summary.json"), *, now=None) -> dict | None:
+    """Validate the existing public projection without opening the private store."""
     try:
         parent = path.parent.lstat()
         if not stat.S_ISDIR(parent.st_mode) or parent.st_mode & 0o022:
@@ -388,10 +388,19 @@ def fault_summary(path: Path = Path("/run/gway-fault-retention/summary.json"), *
         age = (time.time() if now is None else now) - data["observed_at_epoch"]
         if age < -5:
             raise ValueError("future fault observation")
-        return (compact(f"FAULT {data['fault_count']} 15m"),
-                "last known" if age > 180 else "retained faults")
+        return data
     except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        return None
+
+
+def fault_summary(path: Path = Path("/run/gway-fault-retention/summary.json"), *, now=None) -> tuple[str, str]:
+    """Consume only the recorder's public aggregate, not its private DB/journal."""
+    now = time.time() if now is None else now
+    data = read_fault_summary(path, now=now)
+    if data is None:
         return "FAULT unknown", "no observation"
+    return (compact(f"FAULT {data['fault_count']} 15m"),
+            "last known" if now - data["observed_at_epoch"] > 180 else "retained faults")
 
 
 def pending_todos(path: Path = DEFAULT_TODO_FILE) -> int:
