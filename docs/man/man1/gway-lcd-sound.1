@@ -57,6 +57,21 @@ Passes notification options through to the release-owned notifier. It accepts
 .BR --attach ,
 and
 .BR --dry-run .
+
+.TP
+.B faults
+(or
+.BR "lcd faults" )
+Read the local retained fault window and details. Defaults to the same
+15-minute observation as the LCD. Supports
+.BR --minutes ,
+.BR --limit ,
+.BR -j/--json ,
+and
+.BR --no-sudo .
+Uses the existing recorder with read-only access; may use existing
+noninteractive sudo for a fixed SQLite read, never changes permissions,
+and never forwards private fault details to an LCD route or MCP provider.
 .SH COMPATIBILITY
 The former standalone helper files are not overwritten or deleted by the
 release installer. Root-owned systemd and udev configuration must be migrated

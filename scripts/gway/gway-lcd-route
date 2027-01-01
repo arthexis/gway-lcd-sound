@@ -2,4 +2,8 @@
 # Optional compatibility shim for legacy lcd show/status/clear.
 set -euo pipefail
 script_dir="$(cd -P -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)"
+if [[ "${1:-}" == faults ]]; then
+  shift
+  exec python3 "$script_dir/fault_query.py" "$@"
+fi
 exec python3 "$script_dir/route_send.py" lcd "$@"

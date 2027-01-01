@@ -470,6 +470,18 @@ than three minutes. Missing/invalid observations are unknown, not zero. The
 private recorder database and raw journal remain inaccessible to the LCD.
 No journalctl subprocess runs for this frame.
 
+For the local operator, `lcd faults`, `gway-lcd-sound faults` and
+`gway-lcd-sound lcd faults` show the retained fault count, grouped origin and
+recent individual records (time, unit, kind and detail). The default window
+matches the LCD snapshot exactly; `--minutes 60` uses a fresh one-hour window.
+Use `--limit 100` (maximum 200) or `-j/--json` to control the output.
+The operation never changes the recorder or logs and never follows the
+configured LCD network route. It first uses local read permissions; on the
+known recorder it can use existing noninteractive sudo for a fixed read-only
+SQLite query. `--no-sudo` disables that fallback. No permissions are granted
+and the private details remain local, outside the MCP tool catalog. An
+unavailable recorder is not reported as zero faults.
+
 ### Suppressing repeated sounds
 
 `sound --event deploy-started --source gway-remote --within 30` plays the

@@ -9,6 +9,8 @@ Usage: gway-lcd-sound COMMAND [ARGS...]
 Commands:
   lcd monitor eth0 [OPTIONS]   Run the Ethernet LCD monitor.
   lcd status                   Inspect LCD overlay (read-only).
+  lcd faults [OPTIONS]         Show retained local faults (read-only).
+  faults [OPTIONS]             Alias for lcd faults.
   lcd interactive status       Inspect local GPIO/modal broker.
   lcd interactive publish JSON Post a local interactive notification.
   lcd operator-requests [OPTIONS] Run opt-in operator question alert/reply client.
@@ -52,6 +54,7 @@ case "$command" in
     case "${2:-}" in
       operator-requests) shift 2; exec python3 "$script_dir/lcd_operator_requests.py" "$@" ;;
       interactive) shift 2; exec python3 "$script_dir/lcd_interaction_client.py" "$@" ;;
+      faults) shift 2; exec python3 "$script_dir/fault_query.py" "$@" ;;
       status|show|clear|reports|notice) shift; exec python3 "$script_dir/route_send.py" lcd "$@" ;;
       monitor) ;;
       *) usage >&2; exit 64 ;;
@@ -61,6 +64,7 @@ case "$command" in
     shift 3
     exec python3 "$script_dir/gway_eth0_node_lcd_monitor.py" --iface eth0 "$@"
     ;;
+  faults) shift; exec python3 "$script_dir/fault_query.py" "$@" ;;
   sound)
     [[ $# -ge 2 ]] || { usage >&2; exit 64; }
     shift
