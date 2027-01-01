@@ -17,6 +17,28 @@ jobs:
           python-version: '3.11'
       - name: Install Ansible
         run: python -m pip install 'ansible-core>=2.16,<2.19'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check committed playbooks and controller source with Ansibler
+        run: |
+          set -eu
+          pin=$(cat bootstrap/ANSIBLER.REVISION)
+          source_dir="$RUNNER_TEMP/ansibler-source"
+          git init -q "$source_dir"
+          git -C "$source_dir" fetch --depth=1 https://github.com/arthexis/ansibler.git "$pin"
+          git -C "$source_dir" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$source_dir" rev-parse HEAD)" = "$pin"
+          for file in controller.sh controller_probe.py run-playbook.sh; do
+            cmp "bootstrap/$file" "$source_dir/bootstrap/$file"
+          done
+          # The linter stays separate from the installed runtime controller.
+          python -m venv "$RUNNER_TEMP/ansibler-lint"
+          "$RUNNER_TEMP/ansibler-lint/bin/python" -m pip install "$source_dir"
+          "$RUNNER_TEMP/ansibler-lint/bin/ansibler" check .
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
       - name: Validate playbook syntax
         env:
           ANSIBLE_ROLES_PATH: ${{ github.workspace }}/ansible/roles
@@ -83,7 +105,9 @@ jobs:
           python3 -m unittest discover -s tests -p test_release_preflight.py
           python3 -m unittest discover -s tests -p test_release_activation.py
           python3 -m unittest discover -s tests -p test_deploy_entrypoint.py
-          sh deploy.sh --syntax-check
+          sh deploy.sh --syntax-check > "$HOME/native-syntax.log" 2>&1
+          cat "$HOME/native-syntax.log"
+          grep -F "Ansible controller source=installed core=" "$HOME/native-syntax.log"
           # Static phase imports must be discoverable without creating an owner
           # lock or running any phase of the install.
           sh deploy.sh --list-tasks

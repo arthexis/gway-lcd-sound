@@ -41,14 +41,13 @@ case "${1:-}" in
     done
     ;;
 esac
-command -v ansible-playbook >/dev/null 2>&1 || { echo "ansible-playbook is required" >&2; exit 1; }
 export ANSIBLE_ROLES_PATH="$ROOT/ansible/roles"
 if [ "$informational" -eq 1 ]; then
-  exec ansible-playbook "$ROOT/ansible/playbooks/install.yml" -i localhost, -c local "$@"
+  exec "$ROOT/bootstrap/run-playbook.sh" "$ROOT/ansible/playbooks/install.yml" -i localhost, -c local "$@"
 fi
 
 if [ -n "$profile" ]; then
   set -- -e "gway_lcd_sound_profile=$profile" "$@"
 fi
 # Hold the owner's shared lock through convergence and verification.
-exec python3 "$ROOT/scripts/deployment_lock.py" run -- ansible-playbook "$ROOT/ansible/playbooks/install.yml" -i localhost, -c local "$@"
+exec python3 "$ROOT/scripts/deployment_lock.py" run -- "$ROOT/bootstrap/run-playbook.sh" "$ROOT/ansible/playbooks/install.yml" -i localhost, -c local "$@"

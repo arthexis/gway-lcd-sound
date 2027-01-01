@@ -19,7 +19,7 @@ class DeployEntrypointTests(unittest.TestCase):
         self.home = Path(temp.name)
         self.fakebin = self.home / "bin"
         self.fakebin.mkdir()
-        for name in ("dirname", "mkdir", "flock"):
+        for name in ("dirname", "mkdir", "flock", "mktemp", "rm"):
             (self.fakebin / name).symlink_to(shutil.which(name))
         self.fake("id", "echo 1000")
         self.log = self.home / "calls"
@@ -34,6 +34,19 @@ class DeployEntrypointTests(unittest.TestCase):
         path = self.fakebin / name
         path.write_text("#!/bin/sh\n" + script + "\n")
         path.chmod(0o755)
+
+    def fake_controller(self):
+        # This fixture exercises argument forwarding, not controller discovery.
+        # Ansibler tests the real interpreter probe and actual playbook runs.
+        self.fake("controller-python", """
+case "$3" in
+  */controller_probe.py) printf '%s\n' "$0" ;;
+  -c) echo 2.14.18 ;;
+  -m) shift 4; exec ansible-playbook "$@" ;;
+  *) exit 2 ;;
+esac
+""")
+        self.env["ANSIBLER_CONTROLLER_PYTHON"] = str(self.fakebin / "controller-python")
 
     def deploy(self, *args):
         return subprocess.run(
@@ -103,13 +116,17 @@ class DeployEntrypointTests(unittest.TestCase):
                 self.assertFalse((self.home / ".local/share/gway-lcd-sound").exists())
 
     def test_install_requires_ansible(self):
+        (self.fakebin / "python3").symlink_to(sys.executable)
+        self.fake("controller-python", "echo 'Ansible core missing'; exit 1")
+        self.env["ANSIBLER_CONTROLLER_PYTHON"] = str(self.fakebin / "controller-python")
         result = self.deploy()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("ansible-playbook is required", result.stderr)
+        self.assertIn("No compatible installed Ansible controller", result.stderr)
         self.assertFalse(self.log.exists())
 
     def test_install_delegates_to_one_role_and_preserves_verbosity(self):
         (self.fakebin / "python3").symlink_to(sys.executable)
+        self.fake_controller()
         self.fake("ansible-playbook",
                   """printf '%s\\n' "$ANSIBLE_ROLES_PATH" "$@" > "$LOG" """)
         result = self.deploy()
@@ -129,6 +146,7 @@ class DeployEntrypointTests(unittest.TestCase):
 
     def test_profiles_only_select_owner_local_install(self):
         (self.fakebin / "python3").symlink_to(sys.executable)
+        self.fake_controller()
         self.fake("ansible-playbook", """printf '%s\n' "$@" > "$LOG" """)
         for profile in ("auto", "sender-only", "local-renderer"):
             with self.subTest(profile=profile):
@@ -140,6 +158,7 @@ class DeployEntrypointTests(unittest.TestCase):
                 ])
 
     def test_profiles_cannot_select_privileged_or_partial_operations(self):
+        self.fake_controller()
         self.fake("ansible-playbook", 'echo unexpected > "$LOG"')
         for args in ((), ("mcp",), ("music-audio",), ("sender-only", "--verify"),
                      ("auto", "--prune"), ("auto", "--list-tags"), ("auto", "-e", "a=b"),
@@ -150,6 +169,7 @@ class DeployEntrypointTests(unittest.TestCase):
                 self.assertFalse((self.home / ".local/state").exists())
 
     def test_reject_unsafe_options_without_ansible_or_lock(self):
+        self.fake_controller()
         self.fake("ansible-playbook", 'echo unexpected > "$LOG"')
         for args in (("--check",), ("-e", "gway_lcd_sound_prefix=/tmp/elsewhere"),
                      ("-i", "other,"), ("-c", "ssh"), ("--start-at-task", "Activate"),
@@ -160,6 +180,7 @@ class DeployEntrypointTests(unittest.TestCase):
                 self.assertFalse((self.home / ".local/state").exists())
 
     def test_informational_modes_do_not_acquire_lock(self):
+        self.fake_controller()
         self.fake("ansible-playbook", """printf '%s\\n' "$@" > "$LOG" """)
         for mode in ("--syntax-check", "--list-tasks", "--version", "--help"):
             with self.subTest(mode=mode):
