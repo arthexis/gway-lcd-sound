@@ -77,8 +77,33 @@ def audio_commands(path, device):
         yield "aplay", command
 
 
+def expected_usb_output_absent(device):
+    """Only a confirmed missing explicitly selected USB sink is routine.
+
+    Do not infer absence from a failed server query, a missing player, the
+    default sink, an ALSA override, or the absence of a capture microphone.
+    """
+    if (not device or not device.startswith("alsa_output.usb-")
+            or default_alsa_device() or not shutil.which("pactl")):
+        return False
+    try:
+        result = subprocess.run(["pactl", "list", "short", "sinks"],
+                                capture_output=True, text=True, env=audio_env(), timeout=3)
+        if result.returncode or len(result.stdout) > 65536:
+            return False
+        names = []
+        for line in result.stdout.splitlines():
+            fields = line.split("\t")
+            if len(fields) < 2 or not fields[0].isdigit() or not fields[1]:
+                return False
+            names.append(fields[1])
+        return device not in names
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        return False
+
+
 def play_audio_pattern(name, pattern, *, volume, device):
-    if volume <= 0:
+    if volume <= 0 or expected_usb_output_absent(device):
         return
     last_error = "no audio player found"
     with tempfile.NamedTemporaryFile(prefix=f"gway-sound-{name}-", suffix=".wav", delete=False) as handle:
@@ -98,4 +123,8 @@ def play_audio_pattern(name, pattern, *, volume, device):
             os.unlink(path)
         except FileNotFoundError:
             pass
+    # A device can disappear between discovery and playback. Only a fresh
+    # positive absence observation may convert this to a routine no-op.
+    if expected_usb_output_absent(device):
+        return
     raise RuntimeError(last_error)
