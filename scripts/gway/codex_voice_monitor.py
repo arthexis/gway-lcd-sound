@@ -16,6 +16,7 @@ import time
 DEFAULT_DIR = Path.home() / ".local/state/lcd-lockfiles"
 SOUND = Path.home() / ".local/bin/gway-lcd-sound"
 VOICE_NAMES = {"codex-voice-host", "codex-voice-host.original"}
+SOURCE_CHECK_SECONDS = 5.0
 
 
 def process_identity(pid: int) -> tuple[int, int, str] | None:
@@ -104,8 +105,9 @@ class Monitor:
         finally:
             temp.unlink(missing_ok=True)
 
-    def tick(self, now: float, observed: set[tuple[int, int]] | None) -> None:
-        for identity in (observed or set()) - self.active.keys():
+    def tick(self, now: float, observed: set[tuple[int, int]] | None, *,
+             suspended: bool = False) -> None:
+        for identity in (observed or set()) - self.active.keys() if not suspended else ():
             started = now
             if self.first_observation:
                 # If restarted during a call, never grant another full 80 seconds.
@@ -115,16 +117,20 @@ class Monitor:
             self.active[identity] = started
             self.off_started = None
             cue("notice")
-        if observed is not None:
+        if suspended:
+            self.first_observation = True
+            self.off_started = None
+        elif observed is not None:
             self.first_observation = False
         for identity, started in list(self.active.items()):
             pid, start_tick = identity
             current = process_identity(pid)
             if not current or current[1] != start_tick or current[2] not in VOICE_NAMES:
                 del self.active[identity]
-                cue("ok")
-                if not self.active:
-                    self.off_started = now
+                if not suspended:
+                    cue("ok")
+                    if not self.active:
+                        self.off_started = now
             elif now - started >= 80:
                 try:
                     fd = os.pidfd_open(pid)
@@ -137,7 +143,11 @@ class Monitor:
                         os.close(fd)
                 except (OSError, AttributeError) as exc:
                     print(f"could not stop voice helper {pid}: {exc}", file=sys.stderr, flush=True)
-        if self.active:
+        if suspended:
+            # Stop publishing voice activity, but do not forget a previously
+            # tracked helper or extend its existing 80-second safety deadline.
+            (self.directory / "lcd-codex-voice.json").unlink(missing_ok=True)
+        elif self.active:
             started = min(self.active.values())
             # If termination fails, keep the full bar visible while the
             # tracked helper is alive. The rolling expiry still clears stale
@@ -149,6 +159,35 @@ class Monitor:
         else:
             self.off_started = None
             (self.directory / "lcd-codex-voice.json").unlink(missing_ok=True)
+
+
+def microphone_sources() -> list[str] | None:
+    # The same read-only PulseAudio source discovery used by explicit capture.
+    # A monitor of a playback sink is not a microphone.
+    from sound_engine.capture import sources
+    return sources()
+
+
+class SourceGate:
+    """Park capture-stream discovery when the microphone is disconnected."""
+    def __init__(self, monitor: Monitor, interval: float):
+        self.monitor = monitor
+        self.interval = interval
+        self.present: bool | None = None
+        self.next_probe = float("-inf")
+
+    def step(self, now: float) -> float:
+        if now >= self.next_probe:
+            available = microphone_sources()
+            self.present = None if available is None else bool(available)
+            self.next_probe = now + SOURCE_CHECK_SECONDS
+        if self.present is True:
+            self.monitor.tick(now, capture_processes())
+        else:
+            # No source or a failed server query is not a capture event. Keep
+            # known deadlines; when absent, suppress off cues and the overlay.
+            self.monitor.tick(now, None, suspended=self.present is False)
+        return self.interval if self.present is True or self.monitor.active else SOURCE_CHECK_SECONDS
 
 
 def main() -> int:
@@ -165,10 +204,9 @@ def main() -> int:
     except BlockingIOError:
         print("voice monitor is already running", file=sys.stderr)
         return 1
-    monitor = Monitor(args.directory)
+    gate = SourceGate(Monitor(args.directory), args.interval)
     while True:
-        monitor.tick(time.monotonic(), capture_processes())
-        time.sleep(args.interval)
+        time.sleep(gate.step(time.monotonic()))
 
 
 if __name__ == "__main__":

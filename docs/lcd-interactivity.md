@@ -303,3 +303,16 @@ requires pressing the wired switch on the enabled canary node. The broker
 does not expose a synthetic button-injection IPC operation. Existing remote
 LCD producers remain output-only until a separate authenticated action
 transport is reviewed.
+
+### Optional microphone and USB output
+
+The Codex voice activity monitor queries real PulseAudio capture sources
+at a bounded five-second interval while no microphone is available. It
+never treats a playback monitor source as a microphone or runs capture
+stream discovery while the capture source is absent. Reconnection resumes
+normal activity observation without restarting the service. Already-tracked
+voice helpers retain the existing safety deadline; no absence cue or stale
+ON frame is published while disconnected. An explicitly selected USB sink
+that is confirmed absent is likewise an optional, silent playback skip.
+Failed audio-server discovery, present-device playback failures, GPIO faults,
+and explicit recording requests remain independent conditions.
