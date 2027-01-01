@@ -10,9 +10,9 @@ import pytest
 
 GWAY = Path(__file__).resolve().parents[1] / "scripts/gway"
 sys.path.insert(0, str(GWAY))
-import fault_query as f
-from lcd_engine.system_info import collectors
-import lcd_sound_mcp
+import fault_query as f  # noqa: E402
+from lcd_engine.system_info import collectors  # noqa: E402
+import lcd_sound_mcp  # noqa: E402
 
 
 def fixtures(tmp_path, monkeypatch):
