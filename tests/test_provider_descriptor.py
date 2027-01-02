@@ -30,3 +30,69 @@ def test_cli_prints_only_descriptor():
                             check=True, capture_output=True, text=True, timeout=5)
     assert not result.stderr
     assert json.loads(result.stdout) == provider_descriptor.descriptor()
+
+
+def test_installed_manifest_binds_exact_artifact_and_existing_tools(tmp_path):
+    import hashlib
+    import os
+    import pytest
+
+    revision = "a" * 40
+    release = tmp_path / "mcp-releases" / revision
+    executable = release / "scripts/gway/lcd-sound-mcp"
+    executable.parent.mkdir(parents=True)
+    executable.write_bytes(b"inert fixture")
+    executable.chmod(0o755)
+    with patch.object(lcd_sound_mcp, "execute", side_effect=AssertionError("no invocation")):
+        result = provider_descriptor.installed_manifest(revision, release)
+    assert result["tools"] == provider_descriptor.descriptor()["tools"]
+    assert result["transport"] == {
+        "type": "stdio", "executable": str(executable), "argv": [str(executable)],
+        "executable_sha256": hashlib.sha256(executable.read_bytes()).hexdigest(),
+    }
+    assert result["revision"] == revision
+    if os.environ.get("GWAY_REMOTE_SOURCE"):
+        # Use the pinned, reviewed Remote declaration parser and generic
+        # existing-binding reconciliation against disposable registry evidence.
+        code = """
+import json, sys
+from unittest.mock import patch
+from gway_remote.provider_manifest import validate
+from gway_remote.provider_registration_evidence import verify_installed
+from gway_remote.mcp_source_registry import SourceRegistration
+raw=sys.stdin.buffer.read()
+m=json.loads(raw)
+s=validate(raw)
+assert s["read_count"] == 0 and s["execute_count"] == 2
+t=m["transport"]
+entry=SourceRegistration(m["source_id"],m["revision"],t["executable"],tuple(t["argv"]),"arthe",True)
+with patch("gway_remote.provider_registration_evidence.discover_installed_providers",return_value=(entry,)):
+    receipt=verify_installed(raw)
+    assert receipt["registered"] and not receipt["changed"]
+"""
+        subprocess.run([sys.executable, "-c", code], input=json.dumps(result).encode(),
+                       env={**os.environ, "PYTHONPATH": os.environ["GWAY_REMOTE_SOURCE"]},
+                       check=True, timeout=10)
+    executable.chmod(0o775)
+    with pytest.raises(ValueError):
+        provider_descriptor.installed_manifest(revision, release)
+    executable.unlink()
+    executable.symlink_to(tmp_path / "missing")
+    with pytest.raises(OSError):
+        provider_descriptor.installed_manifest(revision, release)
+
+
+def test_publisher_keeps_existing_authority_and_rolls_back_reconciliation_failure():
+    import yaml
+    tasks = yaml.safe_load((ROOT / "ansible/playbooks/publish-mcp.yml").read_text())[0]["tasks"]
+    publication = next(t for t in tasks if t["name"].startswith("Publish and verify pinned manifest"))
+    names = [t["name"] for t in publication["block"]]
+    assert names.index("Publish pinned manifest atomically and idempotently") < names.index("Reconcile the already authorized provider with Remote")
+    receipt = next(t for t in publication["block"] if t.get("register") == "lcd_sound_registration_evidence")
+    assert "registered" in receipt["failed_when"]
+    assert "changed" in receipt["failed_when"]
+    assert any(t["name"] == "Restore previous manifest atomically" for t in publication["rescue"])
+    assert any(t["name"] == "Remove new manifest if no previous state existed" for t in publication["rescue"])
+    declaration = next(t for t in tasks if t.get("register") == "lcd_sound_declared_provider")
+    assert declaration["become_user"] == "arthe"
+    assert declaration["when"] == "lcd_sound_remote_contract | bool"
