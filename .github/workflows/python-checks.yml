@@ -18,7 +18,7 @@ jobs:
       - name: Acquire reviewed Remote declaration contract for compatibility tests
         run: |
           set -eu
-          pin=effcf704bbed2c96d29abbd1ea2bd23a972e0081
+          pin=75a3fc15f15d4cd7f690c321f7be91c5649d611c
           source="$RUNNER_TEMP/gway-provider-contract"
           git init -q "$source"
           git -C "$source" fetch --depth=1 https://github.com/arthexis/gway-remote.git "$pin"
