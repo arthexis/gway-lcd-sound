@@ -56,6 +56,7 @@ def test_installed_manifest_binds_exact_artifact_and_existing_tools(tmp_path):
         # existing-binding reconciliation against disposable registry evidence.
         code = """
 import json, sys
+from pathlib import Path
 from unittest.mock import patch
 from gway_remote.provider_manifest import validate
 from gway_remote.provider_registration_evidence import verify_installed
@@ -69,6 +70,34 @@ entry=SourceRegistration(m["source_id"],m["revision"],t["executable"],tuple(t["a
 with patch("gway_remote.provider_registration_evidence.discover_installed_providers",return_value=(entry,)):
     receipt=verify_installed(raw)
     assert receipt["registered"] and not receipt["changed"]
+    assert receipt["runtime_catalog_verification"] == "not_checked"
+
+# A missing or changed administrative binding must not be silently accepted.
+artifact=Path(t["executable"])
+before=artifact.read_bytes()
+wrong_revision=SourceRegistration(m["source_id"],"b"*40,t["executable"],tuple(t["argv"]),"arthe",True)
+disabled=SourceRegistration(m["source_id"],m["revision"],t["executable"],tuple(t["argv"]),"arthe",False)
+for entries in ((), (entry, entry), (wrong_revision,), (disabled,)):
+    with patch("gway_remote.provider_registration_evidence.discover_installed_providers",return_value=entries):
+        try:
+            verify_installed(raw)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("unverified binding accepted")
+    assert artifact.read_bytes() == before
+
+# Verification of a digest mismatch is non-mutating as well.
+changed=json.loads(raw)
+changed["transport"]["executable_sha256"]="0"*64
+with patch("gway_remote.provider_registration_evidence.discover_installed_providers",return_value=(entry,)):
+    try:
+        verify_installed(json.dumps(changed).encode())
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("mismatched artifact accepted")
+assert artifact.read_bytes() == before
 """
         subprocess.run([sys.executable, "-c", code], input=json.dumps(result).encode(),
                        env={**os.environ, "PYTHONPATH": os.environ["GWAY_REMOTE_SOURCE"]},
