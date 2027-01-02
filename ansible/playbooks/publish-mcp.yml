@@ -157,6 +157,67 @@
       ansible.builtin.set_fact:
         broker_declaration: "{{ {'schema': 1, 'checkout': lcd_sound_deployment_checkout, 'runner': lcd_sound_deployment_checkout ~ '/broker-deploy.sh', 'revision': lcd_sound_deployment_revision} }}"
       when: lcd_sound_deployment_checkout is defined
+    - name: Inspect trusted installed Remote CLI for optional reconciliation
+      ansible.builtin.stat:
+        path: /usr/local/bin/gway-remote
+        follow: false
+      register: lcd_sound_remote_cli
+      when: not (lcd_sound_test_registry | default(false) | bool)
+
+    - name: Refuse unsafe installed Remote CLI before use
+      ansible.builtin.assert:
+        that:
+          - lcd_sound_remote_cli.stat.isreg | default(false)
+          - not (lcd_sound_remote_cli.stat.islnk | default(true))
+          - lcd_sound_remote_cli.stat.uid == 0
+          - not (lcd_sound_remote_cli.stat.wgrp | default(true))
+          - not (lcd_sound_remote_cli.stat.woth | default(true))
+      when: lcd_sound_remote_cli.stat.exists | default(false)
+
+    - name: Check Remote provider contract capability
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, -B, /usr/local/bin/gway-remote, provider, --help]
+      register: lcd_sound_provider_help
+      changed_when: false
+      failed_when: lcd_sound_provider_help.rc not in [0, 2]
+      when: lcd_sound_remote_cli.stat.exists | default(false)
+
+    - name: Select supported registration reconciliation if present
+      ansible.builtin.set_fact:
+        lcd_sound_remote_contract: >-
+          {{ (lcd_sound_provider_help.rc | default(2)) == 0
+             and (lcd_sound_provider_help.stdout | default('')) is search('(?m)^\s+verify-installed\s+') }}
+        lcd_sound_remote_reconcile: >-
+          {{ (lcd_sound_provider_help.rc | default(2)) == 0
+             and 'Reconcile an administratively installed provider' in (lcd_sound_provider_help.stdout | default('')) }}
+
+    - name: Render the exact staged declaration as the unprivileged installation owner
+      become: true
+      become_user: arthe
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -B
+          - "{{ lcd_sound_release_root }}/{{ lcd_sound_revision }}/scripts/gway/provider_descriptor.py"
+          - --manifest
+          - "{{ lcd_sound_revision }}"
+      register: lcd_sound_declared_provider
+      changed_when: false
+      when: lcd_sound_remote_contract | bool
+
+    - name: Validate staged declaration before publication
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, -B, /usr/local/bin/gway-remote, provider, validate, '-', -j, -M]
+        stdin: "{{ lcd_sound_declared_provider.stdout | string }}"
+      register: lcd_sound_declaration_validation
+      changed_when: false
+      failed_when: >-
+        lcd_sound_declaration_validation.rc != 0
+        or (lcd_sound_declaration_validation.stdout | from_json).tool_count != 2
+        or (lcd_sound_declaration_validation.stdout | from_json).execute_count != 2
+        or (lcd_sound_declaration_validation.stdout | from_json).read_count != 0
+      when: lcd_sound_remote_contract | bool
+
     - name: Allocate private rollback snapshot
       ansible.builtin.tempfile:
         state: file
@@ -201,6 +262,26 @@
               - (published_manifest.content | b64decode | from_json).executable == lcd_sound_release_root ~ '/' ~ lcd_sound_revision ~ '/scripts/gway/lcd-sound-mcp'
               - (published_manifest.content | b64decode | from_json).source_id == 'lcd_sound'
               - (published_manifest.content | b64decode | from_json).get('deployment', {}) == broker_declaration
+        - name: Reconcile the already authorized provider with Remote
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/python3
+              - -I
+              - -B
+              - /usr/local/bin/gway-remote
+              - provider
+              - "{{ 'register' if lcd_sound_remote_reconcile | bool else 'verify-installed' }}"
+              - '-'
+              - -j
+              - -M
+            stdin: "{{ lcd_sound_declared_provider.stdout | string }}"
+          register: lcd_sound_registration_evidence
+          changed_when: false
+          failed_when: >-
+            lcd_sound_registration_evidence.rc != 0
+            or not ((lcd_sound_registration_evidence.stdout | from_json).registered | bool)
+            or ((lcd_sound_registration_evidence.stdout | from_json).changed | bool)
+          when: lcd_sound_remote_contract | bool
       rescue:
         - name: Restore previous manifest atomically
           ansible.builtin.copy:
